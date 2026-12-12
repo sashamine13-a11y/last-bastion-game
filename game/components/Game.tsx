@@ -36,6 +36,7 @@ export default function Game() {
   const [paused, setPaused] = useState(false);
   const [speed, setSpeed] = useState(1);
   const [briefMoney, setBriefMoney] = useState(0);
+  const [hudMin, setHudMin] = useState(false);
   const [touchMode] = useState(isTouchDevice);
 
   const gameRef = useRef<Game | null>(null);
@@ -358,41 +359,45 @@ export default function Game() {
       />
 
       {/* верхняя панель */}
-      <div className="hud-top">
+      <div className={`hud-top ${hudMin ? "min" : ""}`}>
         <div className="hud-row">
           <div className="chip chip-money">{fmtMoney(g.money)} ₽</div>
           <div className="chip chip-disaster" style={{ borderColor: d.accent }}>{d.icon} {d.name}</div>
           <div className="chip">{phaseLabel}</div>
           <div className="chip">{clock}</div>
-          <div className="chip">{depth >= 0 ? `−${depth} м` : `+${-depth} м`}</div>
-          <div className="chip">{g.outTemp.toFixed(0)}°C</div>
+          {!hudMin && <div className="chip">{depth >= 0 ? `−${depth} м` : `+${-depth} м`}</div>}
+          {!hudMin && <div className="chip">{g.outTemp.toFixed(0)}°C</div>}
           {g.sealed
             ? <div className="chip chip-ok">Герметично</div>
             : <div className="chip chip-bad">НЕ герметично</div>}
-          {g.filterOk && <div className="chip chip-ok">Фильтр</div>}
-          {g.powered.size > 0 && <div className="chip chip-ok">Питание</div>}
+          {!hudMin && g.filterOk && <div className="chip chip-ok">Фильтр</div>}
+          {!hudMin && g.powered.size > 0 && <div className="chip chip-ok">Питание</div>}
           {g.enemies.length > 0 && <div className="chip chip-bad">Враги: {g.enemies.length}</div>}
           {g.floodStage !== "none" && g.floodStage !== "done" && (
-            <div className="chip chip-bad">Вода идёт: {g.floodStage === "rise" ? "подъём" : g.floodStage === "hold" ? "пик" : "спад"}</div>
+            <div className="chip chip-bad">Вода: {g.floodStage === "rise" ? "подъём" : g.floodStage === "hold" ? "пик" : "спад"}</div>
           )}
+          <button className="chip hud-toggle" onClick={() => setHudMin((v) => !v)} title={hudMin ? "Развернуть HUD" : "Свернуть HUD"}>{hudMin ? "▾" : "▴"}</button>
         </div>
-        <div className="hud-row">
-          {bar("ОЗ", p.hp, "#ef5350", p.hp < 30)}
-          {bar("Еда", p.hunger, "#ffb74d", p.hunger < 25)}
-          {bar("Вода", p.thirst, "#4fc3f7", p.thirst < 25)}
-          {bar("Тепло", p.warm, "#ff8a65", p.warm < 30)}
-          {d.rad ? bar("Доза", p.dose, "#9ccc65", p.dose > 60) : null}
-          {p.breath < 1 ? bar("Воздух", p.breath * 100, "#80deea") : null}
-          <div className="chip">Запасы: {Math.floor(stocks.food)} сут. / {Math.floor(stocks.water)} л</div>
-          <div className="chip">Дрова: {g.inv.wood ?? 0}</div>
-          {(g.inv.medkit ?? 0) > 0 && <div className="chip">Аптечки: {g.inv.medkit}</div>}
-          {(g.inv.fuel ?? 0) > 0 && <div className="chip">Топливо: {g.inv.fuel}</div>}
-        </div>
+        {!hudMin && (
+          <div className="hud-row">
+            {bar("ОЗ", p.hp, "#ef5350", p.hp < 30)}
+            {bar("Еда", p.hunger, "#ffb74d", p.hunger < 25)}
+            {bar("Вода", p.thirst, "#4fc3f7", p.thirst < 25)}
+            {bar("Тепло", p.warm, "#ff8a65", p.warm < 30)}
+            {d.rad ? bar("Доза", p.dose, "#9ccc65", p.dose > 60) : null}
+            {p.breath < 1 ? bar("Воздух", p.breath * 100, "#80deea") : null}
+            <div className="chip">
+              Запасы: {Math.floor(stocks.food)} сут / {Math.floor(stocks.water)} л · Дрова {g.inv.wood ?? 0}
+              {(g.inv.medkit ?? 0) > 0 && ` · Аптечки ${g.inv.medkit}`}
+              {(g.inv.fuel ?? 0) > 0 && ` · Топливо ${g.inv.fuel}`}
+            </div>
+          </div>
+        )}
       </div>
 
       {/* сообщения */}
       <div className="msgs">
-        {g.msgs.slice(-7).map((m) => (
+        {g.msgs.slice(-5).map((m) => (
           <div key={m.id} className={`msg msg-${m.kind}`}>{m.text}</div>
         ))}
       </div>
@@ -415,8 +420,8 @@ export default function Game() {
 
       {/* кнопки управления */}
       <div className="side-btns">
-        <button className="btn btn-small" onClick={() => setShopOpen(true)}>B · Магазин</button>
-        <button className="btn btn-small" onClick={() => setHelpOpen(true)}>H · Помощь</button>
+        <button className="btn btn-small" onClick={() => setShopOpen(true)}>{touchMode ? "B" : "B · Магазин"}</button>
+        <button className="btn btn-small" onClick={() => setHelpOpen(true)}>{touchMode ? "H" : "H · Помощь"}</button>
         <button className="btn btn-small" onClick={() => setPaused((v) => !v)}>{paused ? "▶" : "II"}</button>
         {speed !== 1 && <button className={`btn btn-small ${speed === 1 ? "sel" : ""}`} onClick={() => setSpeed(1)}>1×</button>}
         <button className={`btn btn-small ${speed === 3 ? "sel" : ""}`} onClick={() => setSpeed(3)}>3×</button>

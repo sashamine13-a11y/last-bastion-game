@@ -21,7 +21,7 @@ html, body {
   height: 100%;
 }
 
-.main { height: 100vh; width: 100vw; }
+.main { height: 100vh; height: 100dvh; width: 100vw; }
 
 /* ---------- меню / брифинг ---------- */
 .menu-bg {
@@ -114,39 +114,56 @@ html, body {
 .board { position: absolute; inset: 0; cursor: crosshair; display: block; }
 
 .hud-top {
-  position: absolute; top: 10px; left: 10px; right: 10px;
-  display: flex; flex-direction: column; gap: 6px;
+  position: absolute;
+  top: calc(8px + env(safe-area-inset-top, 0px));
+  left: calc(8px + env(safe-area-inset-left, 0px));
+  right: calc(140px + env(safe-area-inset-right, 0px));
+  display: flex; flex-direction: column; gap: 5px;
   pointer-events: none;
+  max-width: 100%;
 }
-.hud-row { display: flex; gap: 6px; flex-wrap: wrap; align-items: center; }
+.hud-row { display: flex; gap: 6px; flex-wrap: wrap; align-items: center; min-width: 0; }
 .chip {
-  background: rgba(14, 18, 26, 0.82); border: 1px solid var(--line);
-  border-radius: 8px; padding: 4px 10px; font-size: 12px; white-space: nowrap;
+  background: rgba(14, 18, 26, 0.78); border: 1px solid var(--line);
+  border-radius: 8px; padding: 3px 9px; font-size: 12px; white-space: nowrap;
   backdrop-filter: blur(4px);
 }
+.hud-toggle {
+  pointer-events: auto; cursor: pointer; color: var(--dim);
+  font-size: 11px; padding: 3px 8px; user-select: none;
+  font-family: var(--font);
+}
+.hud-toggle:hover { color: var(--text); border-color: #3a4a63; }
+.hud-top.min .chip { padding: 2px 7px; }
 .chip-money { color: #ffe082; font-weight: 600; border-color: #6b5416; }
 .chip-disaster { color: var(--text); }
 .chip-ok { color: var(--ok); border-color: #2b5a3f; }
 .chip-bad { color: #ff8a80; border-color: #5c2b2b; animation: blink 1.2s infinite; }
 @keyframes blink { 50% { opacity: 0.55; } }
 
-.stat { display: flex; align-items: center; gap: 6px; }
-.stat-label { font-size: 10px; color: var(--dim); width: 34px; text-align: right; }
+.stat { display: flex; align-items: center; gap: 5px; }
+.stat-label { font-size: 10px; color: var(--dim); width: 30px; text-align: right; }
 .stat-track {
-  width: 110px; height: 10px; border-radius: 5px;
+  width: 92px; height: 9px; border-radius: 5px;
   background: rgba(10, 13, 20, 0.85); border: 1px solid var(--line); overflow: hidden;
 }
 .stat-fill { height: 100%; transition: width 0.3s; }
 .stat.danger .stat-track { border-color: #5c2b2b; animation: blink 1s infinite; }
 
 .msgs {
-  position: absolute; left: 10px; bottom: 96px;
-  display: flex; flex-direction: column; gap: 4px;
-  max-width: 460px; pointer-events: none;
+  position: absolute;
+  left: calc(10px + env(safe-area-inset-left, 0px));
+  bottom: 96px;
+  display: flex; flex-direction: column; justify-content: flex-end; gap: 4px;
+  max-width: min(460px, 66vw);
+  max-height: 32vh; overflow: hidden;
+  pointer-events: none;
+  -webkit-mask-image: linear-gradient(180deg, transparent 0, #000 26px);
+  mask-image: linear-gradient(180deg, transparent 0, #000 26px);
 }
 .msg {
   background: rgba(12, 15, 22, 0.82); border-left: 3px solid var(--dim);
-  padding: 5px 10px; font-size: 12.5px; border-radius: 4px; line-height: 1.4;
+  padding: 4px 9px; font-size: 12.5px; border-radius: 4px; line-height: 1.4;
   animation: msgIn 0.2s ease-out;
 }
 @keyframes msgIn { from { transform: translateX(-12px); opacity: 0; } }
@@ -180,15 +197,21 @@ html, body {
 
 /* ---------- боковые кнопки ---------- */
 .side-btns {
-  position: absolute; top: 10px; right: 10px;
+  position: absolute;
+  top: calc(8px + env(safe-area-inset-top, 0px));
+  right: calc(8px + env(safe-area-inset-right, 0px));
   display: flex; flex-direction: column; gap: 5px; align-items: flex-end;
 }
 
 /* ---------- магазин ---------- */
 .shop {
-  position: absolute; top: 60px; right: 10px; bottom: 90px; width: 380px;
+  position: absolute;
+  top: calc(60px + env(safe-area-inset-top, 0px));
+  right: calc(10px + env(safe-area-inset-right, 0px));
+  bottom: 90px; width: 380px;
   background: rgba(13, 17, 25, 0.96); border: 1px solid var(--line); border-radius: 12px;
   display: flex; flex-direction: column; backdrop-filter: blur(6px);
+  z-index: 35;
 }
 .shop-head { display: flex; align-items: center; gap: 10px; padding: 10px 12px; border-bottom: 1px solid var(--line); }
 .shop-title { font-weight: 700; letter-spacing: 1px; font-size: 14px; flex: 1; }
@@ -254,7 +277,9 @@ html, body {
 
 /* ---------- сенсорное управление ---------- */
 .joy {
-  position: absolute; left: 18px; bottom: 18px;
+  position: absolute;
+  left: calc(18px + env(safe-area-inset-left, 0px));
+  bottom: calc(18px + env(safe-area-inset-bottom, 0px));
   width: 132px; height: 132px; border-radius: 50%;
   background: rgba(16, 22, 32, 0.45); border: 1.5px solid rgba(120, 150, 190, 0.4);
   touch-action: none; z-index: 30;
@@ -269,7 +294,9 @@ html, body {
   transition: transform 0.06s linear;
 }
 .touch-btns {
-  position: absolute; right: 16px; bottom: 18px;
+  position: absolute;
+  right: calc(16px + env(safe-area-inset-right, 0px));
+  bottom: calc(18px + env(safe-area-inset-bottom, 0px));
   display: flex; flex-direction: column; gap: 10px; z-index: 30;
 }
 .tbtn {
@@ -282,11 +309,32 @@ html, body {
 .tbtn-sm { width: 46px; height: 46px; font-size: 17px; }
 
 @media (max-width: 760px) {
-  .hud-top { right: 96px; }
-  .hud-row { gap: 4px; }
-  .chip { padding: 3px 8px; font-size: 11px; }
-  .hotbar { bottom: 164px; max-width: 98vw; }
-  .msgs { bottom: 240px; max-width: 60vw; }
-  .hud-top .stat-track { width: 64px; }
-  .shop { width: min(380px, calc(100vw - 20px)); }
+  .hud-top { right: calc(64px + env(safe-area-inset-right, 0px)); }
+  .hud-row { gap: 3px; }
+  .chip { padding: 2px 7px; font-size: 10.5px; border-radius: 7px; }
+  .hud-top .stat-track { width: 52px; height: 8px; }
+  .hud-top .stat-label { width: 22px; font-size: 8px; }
+  .side-btns { gap: 4px; }
+  .side-btns .btn-small { padding: 3px 7px; font-size: 11px; }
+  .hotbar {
+    left: calc(10px + env(safe-area-inset-left, 0px));
+    right: auto; transform: none;
+    bottom: calc(158px + env(safe-area-inset-bottom, 0px));
+    max-width: calc(100vw - 108px);
+    padding: 3px;
+  }
+  .slot { min-width: 64px; padding: 5px 8px 4px; }
+  .slot-name { font-size: 10.5px; }
+  .msgs {
+    bottom: calc(212px + env(safe-area-inset-bottom, 0px));
+    max-width: calc(100vw - 110px);
+    max-height: 30vh;
+    font-size: 11px;
+  }
+  .msg { font-size: 11px; padding: 3px 8px; }
+  .joy { width: 118px; height: 118px; }
+  .joy-knob { width: 52px; height: 52px; margin: -26px 0 0 -26px; }
+  .tbtn { width: 56px; height: 56px; font-size: 19px; }
+  .tbtn-sm { width: 42px; height: 42px; font-size: 15px; }
+  .shop { width: min(380px, calc(100vw - 16px)); bottom: 16px; }
 }
