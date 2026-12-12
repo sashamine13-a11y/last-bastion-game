@@ -1,0 +1,1358 @@
+     1→// ============================================================
+     2→// Движок: мир side-view, физика, строительство, симуляция бедствий
+     3→// 1 тайл = 1 метр. Y растёт вниз.
+     4→// ============================================================
+     5→import {
+     6→  DEFS, DISASTERS, ITEMS, MONEY_SOURCES, PREP_DAYS, T, TILE, WORLD_H, WORLD_W,
+     7→} from "./data";
+     8→import type { DisasterDef, ItemId } from "./data";
+     9→
+    10→export const DAY_LEN = 90; // секунд на игровые сутки (при скорости 1x)
+    11→const GRAV = 34;
+    12→const JUMP_V = 11.5;
+    13→const REACH = 6.2;
+    14→const FLY_V = 10; // скорость фантомной камеры
+    15→
+    16→// ---------- типы ----------
+    17→export interface DeviceMeta {
+    18→  open?: boolean;
+    19→  fuel?: number; // дней работы генератора
+    20→  on?: boolean;
+    21→  water?: number; // литры
+    22→  food?: number; // сут. запасов
+    23→  burn?: number; // накопитель расхода дров
+    24→  pair?: number; // индекс второй клетки двери
+    25→  top?: number;
+    26→}
+    27→
+    28→export interface Player {
+    29→  x: number; y: number; vx: number; vy: number;
+    30→  onGround: boolean; facing: number;
+    31→  hp: number; hunger: number; thirst: number; warm: number; dose: number;
+    32→  breath: number; sick: boolean;
+    33→  medCd: number; eatCd: number; drinkCd: number;
+    34→  anim: number; swing: number; hurtT: number;
+    35→}
+    36→
+    37→export interface Enemy {
+    38→  kind: "zombie" | "robot" | "raider";
+    39→  x: number; y: number; vx: number; vy: number;
+    40→  hp: number; maxhp: number; onGround: boolean;
+    41→  meleeCd: number; shootCd: number; anim: number;
+    42→  tBreak: number; breakIdx: number; despawn: number;
+    43→}
+    44→
+    45→export interface Bullet { x: number; y: number; vx: number; vy: number; life: number; enemy: boolean; dmg: number; }
+    46→export interface Meteor { x: number; y: number; vx: number; vy: number; }
+    47→export interface Particle {
+    48→  x: number; y: number; vx: number; vy: number; life: number; max: number;
+    49→  kind: "smoke" | "fire" | "dust" | "ash" | "rain" | "snow" | "spark" | "blood" | "bubble" | "gas" | "flash";
+    50→  size: number;
+    51→}
+    52→export interface Msg { id: number; text: string; kind: "info" | "warn" | "good" | "bad" | "radio" | "news"; t: number; }
+    53→
+    54→export interface Game {
+    55→  W: number; H: number;
+    56→  tiles: Uint8Array;
+    57→  hpArr: Float32Array;
+    58→  meta: Map<number, DeviceMeta>;
+    59→  topO: Int16Array; // первый ряд, блокирующий небо, в столбце
+    60→  surf: Int16Array; // исходная высота поверхности
+    61→  water: Uint8Array;
+    62→  floodLevel: number;
+    63→  floodStage: "none" | "rise" | "hold" | "recede" | "done";
+    64→  player: Player;
+    65→  money: number;
+    66→  inv: Record<string, number>;
+    67→  sel: string;
+    68→  phase: "prep" | "surv" | "over";
+    69→  win: boolean;
+    70→  cause: string;
+    71→  lastHurt: string;
+    72→  day: number;
+    73→  tod: number;
+    74→  disaster: DisasterDef;
+    75→  priceMul: number;
+    76→  enemies: Enemy[];
+    77→  bullets: Bullet[];
+    78→  meteors: Meteor[];
+    79→  parts: Particle[];
+    80→  powered: Set<number>;
+    81→  roomCells: Set<number>;
+    82→  sealed: boolean;
+    83→  filterOk: boolean;
+    84→  dirtySeal: boolean;
+    85→  dirtyPower: boolean;
+    86→  dig: { idx: number; t: number; need: number } | null;
+    87→  cam: { x: number; y: number; z: number };
+    88→  shake: number;
+    89→  msgs: Msg[];
+    90→  msgId: number;
+    91→  input: {
+    92→    l: boolean; r: boolean; u: boolean; d: boolean;
+    93→    mx: number; my: number; cw: number; ch: number;
+    94→    mouseDown: boolean; rDown: boolean;
+    95→    wx?: number; wy?: number;
+    96→  };
+    97→  timers: {
+    98→    netT: number; waterT: number; zombT: number; meteorT: number;
+    99→    raidNext: number; raidWarned: boolean; robotSquadT: number; quakeT: number;
+   100→  };
+   101→  radLevel: number;
+   102→  outTemp: number;
+   103→  sleep: boolean;
+   104→  stats: { dug: number; placed: number; kills: number; spent: number; eaten: number; dmg: number };
+   105→  time: number;
+   106→}
+   107→
+   108→// ---------- вспомогательные ----------
+   109→const idxOf = (x: number, y: number) => y * WORLD_W + x;
+   110→export const clamp = (v: number, a: number, b: number) => (v < a ? a : v > b ? b : v);
+   111→const rnd = (a: number, b: number) => a + Math.random() * (b - a);
+   112→const irnd = (a: number, b: number) => Math.floor(rnd(a, b + 1));
+   113→
+   114→export function tileAt(g: Game, x: number, y: number): number {
+   115→  if (x < 0 || y < 0 || x >= g.W || y >= g.H) return T.BEDROCK;
+   116→  return g.tiles[idxOf(x, y)];
+   117→}
+   118→export function isSolid(g: Game, i: number): boolean {
+   119→  const id = g.tiles[i];
+   120→  const d = DEFS[id];
+   121→  if (!d.solid) return false;
+   122→  if (id === T.DOOR || id === T.STEELDOOR || id === T.HATCH) return !doorOpen(g, i);
+   123→  return true;
+   124→}
+   125→export function doorOpen(g: Game, i: number): boolean {
+   126→  const m = g.meta.get(i);
+   127→  if (m && m.pair !== undefined) return g.meta.get(m.pair)?.open ?? false;
+   128→  return m?.open ?? false;
+   129→}
+   130→export function isAirtight(g: Game, i: number): boolean {
+   131→  const id = g.tiles[i];
+   132→  const d = DEFS[id];
+   133→  if (!d.airtight) return false;
+   134→  if (id === T.DOOR || id === T.STEELDOOR || id === T.HATCH) return !doorOpen(g, i);
+   135→  return true;
+   136→}
+   137→export function isSky(g: Game, x: number, y: number): boolean {
+   138→  if (x < 0 || x >= g.W) return true;
+   139→  return y < g.topO[x];
+   140→}
+   141→export function surfaceY(g: Game, x: number): number {
+   142→  const xx = clamp(Math.round(x), 0, g.W - 1);
+   143→  for (let y = 0; y < g.H; y++) if (isSolid(g, idxOf(xx, y))) return y;
+   144→  return g.H - 1;
+   145→}
+   146→
+   147→export function pushMsg(g: Game, text: string, kind: Msg["kind"] = "info") {
+   148→  g.msgs.push({ id: g.msgId++, text, kind, t: g.time });
+   149→  if (g.msgs.length > 60) g.msgs.splice(0, g.msgs.length - 60);
+   150→}
+   151→
+   152→function recomputeColumn(g: Game, x: number) {
+   153→  let found = g.H;
+   154→  for (let y = 0; y < g.H; y++) {
+   155→    const id = g.tiles[idxOf(x, y)];
+   156→    if (DEFS[id].solid || id === T.GLASS || id === T.TREE) { found = y; break; }
+   157→  }
+   158→  g.topO[x] = found;
+   159→}
+   160→
+   161→// ---------- генерация мира ----------
+   162→function genWorld(g: Game) {
+   163→  const noise = new Array<number>(g.W).fill(0);
+   164→  const oct = (freq: number, amp: number) => {
+   165→    const seed = Math.random() * 1000;
+   166→    for (let x = 0; x < g.W; x++) {
+   167→      noise[x] += Math.sin((x + seed) * freq) * amp + Math.sin((x + seed) * freq * 2.7 + 1.3) * amp * 0.4;
+   168→    }
+   169→  };
+   170→  oct(0.05, 3.2); oct(0.13, 1.6); oct(0.31, 0.7);
+   171→  for (let x = 0; x < g.W; x++) {
+   172→    const hy = Math.round(34 + noise[x]);
+   173→    g.surf[x] = hy;
+   174→    for (let y = hy; y < g.H; y++) {
+   175→      const depth = y - hy;
+   176→      let id: number = T.STONE;
+   177→      if (depth === 0) id = T.GRASS;
+   178→      else if (depth < 5 + (x % 3)) id = T.DIRT;
+   179→      if (y >= g.H - 2) id = T.BEDROCK;
+   180→      g.tiles[idxOf(x, y)] = id;
+   181→      g.hpArr[idxOf(x, y)] = DEFS[id].hp;
+   182→    }
+   183→  }
+   184→  // пещеры
+   185→  for (let n = 0; n < 26; n++) {
+   186→    const cx = irnd(10, g.W - 11);
+   187→    const cy = irnd(48, g.H - 8);
+   188→    const r = rnd(1.6, 3.4);
+   189→    for (let y = Math.floor(cy - r); y <= cy + r; y++)
+   190→      for (let x = Math.floor(cx - r * 1.5); x <= cx + r * 1.5; x++) {
+   191→        if (x < 2 || y < 2 || x >= g.W - 2 || y >= g.H - 2) continue;
+   192→        if (tileAt(g, x, y) === T.BEDROCK) continue;
+   193→        const dx = (x - cx) / (r * 1.5), dy = (y - cy) / r;
+   194→        if (dx * dx + dy * dy <= 1) g.tiles[idxOf(x, y)] = T.AIR;
+   195→      }
+   196→  }
+   197→  // деревья
+   198→  for (let x = 6; x < g.W - 6; x++) {
+   199→    if (Math.random() >= 0.11) continue;
+   200→    const hy = g.surf[x];
+   201→    if (tileAt(g, x, hy) !== T.GRASS) continue;
+   202→    const h = irnd(4, 7);
+   203→    let ok = true;
+   204→    for (let y = hy - h - 2; y < hy; y++) if (tileAt(g, x, y) !== T.AIR) ok = false;
+   205→    if (!ok) continue;
+   206→    for (let y = hy - h; y < hy; y++) { g.tiles[idxOf(x, y)] = T.TREE; g.hpArr[idxOf(x, y)] = DEFS[T.TREE].hp; }
+   207→    for (let dy = -2; dy <= 1; dy++)
+   208→      for (let dx = -2; dx <= 2; dx++) {
+   209→        if (dx === 0 || Math.abs(dx) + Math.abs(dy) > 3) continue;
+   210→        const lx = x + dx, ly = hy - h - 1 + dy;
+   211→        if (lx < 0 || ly < 0 || lx >= g.W || ly >= g.H) continue;
+   212→        if (tileAt(g, lx, ly) === T.AIR) {
+   213→          g.tiles[idxOf(lx, ly)] = T.LEAF;
+   214→          g.hpArr[idxOf(lx, ly)] = DEFS[T.LEAF].hp;
+   215→        }
+   216→      }
+   217→  }
+   218→  for (let x = 0; x < g.W; x++) recomputeColumn(g, x);
+   219→}
+   220→
+   221→// ---------- создание игры ----------
+   222→export function createGame(): Game {
+   223→  const g: Game = {
+   224→    W: WORLD_W, H: WORLD_H,
+   225→    tiles: new Uint8Array(WORLD_W * WORLD_H),
+   226→    hpArr: new Float32Array(WORLD_W * WORLD_H),
+   227→    meta: new Map(),
+   228→    topO: new Int16Array(WORLD_W),
+   229→    surf: new Int16Array(WORLD_W),
+   230→    water: new Uint8Array(WORLD_W * WORLD_H),
+   231→    floodLevel: -1,
+   232→    floodStage: "none",
+   233→    player: {
+   234→      x: 0, y: 0, vx: 0, vy: 0, onGround: false, facing: 1,
+   235→      hp: 100, hunger: 85, thirst: 85, warm: 80, dose: 0, breath: 1,
+   236→      sick: false, medCd: 0, eatCd: 0, drinkCd: 0, anim: 0, swing: 0, hurtT: 0,
+   237→    },
+   238→    money: 0, inv: {}, sel: "hand",
+   239→    phase: "prep", win: false, cause: "", lastHurt: "",
+   240→    day: 0, tod: 0.35,
+   241→    disaster: DISASTERS[0],
+   242→    priceMul: 1,
+   243→    enemies: [], bullets: [], meteors: [], parts: [],
+   244→    powered: new Set(), roomCells: new Set(),
+   245→    sealed: false, filterOk: false,
+   246→    dirtySeal: true, dirtyPower: true,
+   247→    dig: null,
+   248→    cam: { x: 0, y: 0, z: 1 },
+   249→    shake: 0,
+   250→    msgs: [], msgId: 0,
+   251→    input: { l: false, r: false, u: false, d: false, mx: 0, my: 0, cw: 800, ch: 600, mouseDown: false, rDown: false },
+   252→    timers: { netT: 0, waterT: 0, zombT: 0, meteorT: 0, raidNext: 0, raidWarned: false, robotSquadT: 0, quakeT: 0 },
+   253→    radLevel: 0, outTemp: 14,
+   254→    sleep: false,
+   255→    stats: { dug: 0, placed: 0, kills: 0, spent: 0, eaten: 0, dmg: 0 },
+   256→    time: 0,
+   257→  };
+   258→  genWorld(g);
+   259→  g.disaster = DISASTERS[irnd(0, DISASTERS.length - 1)];
+   260→  g.money = irnd(900, 2600) * 1000;
+   261→  const src = MONEY_SOURCES[irnd(0, MONEY_SOURCES.length - 1)];
+   262→  const cx = Math.floor(g.W / 2) + irnd(-8, 8);
+   263→  g.player.x = cx + 0.5;
+   264→  g.player.y = surfaceY(g, cx) - 2.2;
+   265→  g.cam.x = g.player.x; g.cam.y = g.player.y - 1;
+   266→  pushMsg(g, `СРОЧНО: ${g.disaster.news[0]}`, "news");
+   267→  pushMsg(g, `Ваш капитал — ${g.money.toLocaleString("ru-RU")} ₽ (${src}).`, "good");
+   268→  pushMsg(g, `До катастрофы ${PREP_DAYS} дней. Стройте убежище! (B — магазин, H — помощь)`, "warn");
+   269→  return g;
+   270→}
+   271→
+   272→// ---------- магазин ----------
+   273→export const priceOf = (g: Game, id: ItemId): number =>
+   274→  Math.ceil((ITEMS[id].price * g.priceMul) / 10) * 10;
+   275→
+   276→export function buy(g: Game, id: ItemId, qty: number): boolean {
+   277→  const total = priceOf(g, id) * qty;
+   278→  if (g.money < total) { pushMsg(g, "Не хватает денег!", "bad"); return false; }
+   279→  g.money -= total;
+   280→  g.stats.spent += total;
+   281→  g.inv[id] = (g.inv[id] ?? 0) + qty;
+   282→  if (g.disaster.inflation && g.phase === "prep")
+   283→    pushMsg(g, `Куплено: ${ITEMS[id].name} ×${qty}. Цены растут каждый день!`, "info");
+   284→  return true;
+   285→}
+   286→
+   287→// ---------- копание ----------
+   288→function toolPower(sel: string, tileId: number): number {
+   289→  if (tileId === T.BEDROCK) return 0;
+   290→  if (sel === "jackhammer") return 6.5;
+   291→  const soft = tileId === T.GRASS || tileId === T.DIRT || tileId === T.LEAF;
+   292→  const wood = tileId === T.TREE || tileId === T.PLANKS || tileId === T.DOOR || tileId === T.LADDER;
+   293→  const hard = tileId === T.STONE || tileId === T.STONEBLOCK || tileId === T.BRICK || tileId === T.CONCRETE || tileId === T.STEEL || tileId === T.LEAD || tileId === T.HATCH || tileId === T.STEELDOOR;
+   294→  if (sel === "pickaxe") {
+   295→    if (hard) return tileId === T.CONCRETE || tileId === T.STEEL || tileId === T.LEAD || tileId === T.HATCH || tileId === T.STEELDOOR ? 0.45 : 1;
+   296→    if (soft) return 0.7;
+   297→    if (wood) return 0.5;
+   298→    return 0.35;
+   299→  }
+   300→  if (sel === "axe") {
+   301→    if (tileId === T.TREE || tileId === T.LEAF) return 1.7;
+   302→    if (wood) return 1.3;
+   303→    if (soft) return 0.5;
+   304→    return hard ? 0.12 : 0.1;
+   305→  }
+   306→  // лопата
+   307→  if (soft) return 1;
+   308→  if (tileId === T.GLASS || tileId === T.WIRE || tileId === T.LAMP || tileId === T.CAMPFIRE || tileId === T.MEDBOX || tileId === T.RADIO || tileId === T.BED || tileId === T.FOODCRATE || tileId === T.WATERTANK) return 0.8;
+   309→  if (wood) return 0.6;
+   310→  return 0;
+   311→}
+   312→
+   313→export function distToPlayer(g: Game, wx: number, wy: number): number {
+   314→  return Math.hypot(wx - g.player.x, wy - (g.player.y - 0.9));
+   315→}
+   316→
+   317→export function startDig(g: Game, wx: number, wy: number) {
+   318→  const x = Math.floor(wx), y = Math.floor(wy);
+   319→  if (x < 0 || y < 0 || x >= g.W || y >= g.H) { g.dig = null; return; }
+   320→  const i = idxOf(x, y);
+   321→  const id = g.tiles[i];
+   322→  if (id === T.AIR || id === T.WATER || id === T.BEDROCK) { g.dig = null; return; }
+   323→  if (distToPlayer(g, wx, wy) > REACH) { g.dig = null; return; }
+   324→  const p = toolPower(g.sel, id);
+   325→  if (p <= 0) {
+   326→    if (!g.dig || g.dig.idx !== i)
+   327→      pushMsg(g, `${DEFS[id].name} лопатой не копается — нужна кирка или отбойный молоток.`, "warn");
+   328→    g.dig = { idx: i, t: 0, need: 1e9 };
+   329→    return;
+   330→  }
+   331→  const need = DEFS[id].dig / p;
+   332→  if (!g.dig || g.dig.idx !== i) g.dig = { idx: i, t: 0, need };
+   333→}
+   334→
+   335→function breakTile(g: Game, i: number, refund: boolean, silent = false) {
+   336→  const x = i % g.W, y = Math.floor(i / g.W);
+   337→  const id = g.tiles[i];
+   338→  if (id === T.AIR || id === T.BEDROCK) return;
+   339→  const def = DEFS[id];
+   340→  if (id === T.DOOR || id === T.STEELDOOR || id === T.HATCH) {
+   341→    const m = g.meta.get(i);
+   342→    const other = m?.pair !== undefined ? m.pair : m?.top;
+   343→    if (other !== undefined) { g.tiles[other] = T.AIR; g.meta.delete(other); }
+   344→    g.meta.delete(i);
+   345→    if (refund && def.item) g.inv[def.item] = (g.inv[def.item] ?? 0) + 1;
+   346→  } else if (refund && def.item) {
+   347→    if (id === T.TREE) g.inv.wood = (g.inv.wood ?? 0) + 2;
+   348→    else if (id !== T.LEAF) g.inv[def.item] = (g.inv[def.item] ?? 0) + 1;
+   349→  }
+   350→  if (id === T.GENERATOR || id === T.SOLAR || id === T.FILTER || id === T.HEATER || id === T.LAMP)
+   351→    pushMsg(g, `${def.name} разрушена!`, "bad");
+   352→  g.tiles[i] = T.AIR;
+   353→  g.meta.delete(i);
+   354→  g.water[i] = 0;
+   355→  recomputeColumn(g, x);
+   356→  g.dirtySeal = true; g.dirtyPower = true;
+   357→  g.stats.dug++;
+   358→  spawnParticles(g, x + 0.5, y + 0.5, 5, "dust");
+   359→}
+   360→
+   361→// ---------- установка блоков ----------
+   362→export function canPlaceAt(g: Game, wx: number, wy: number): { ok: boolean; why: string } {
+   363→  const x = Math.floor(wx), y = Math.floor(wy);
+   364→  if (x < 0 || y < 0 || x >= g.W || y >= g.H) return { ok: false, why: "за границей" };
+   365→  if (distToPlayer(g, wx + 0.5, wy + 0.5) > REACH) return { ok: false, why: "далеко" };
+   366→  const i = idxOf(x, y);
+   367→  const cur = g.tiles[i];
+   368→  if (cur !== T.AIR && cur !== T.LEAF) return { ok: false, why: "занято" };
+   369→  if (g.water[i]) return { ok: false, why: "вода" };
+   370→  const item = g.sel as ItemId;
+   371→  const def = ITEMS[item];
+   372→  if (!def?.place) return { ok: false, why: "" };
+   373→  if ((g.inv[item] ?? 0) <= 0) return { ok: false, why: "нет материала" };
+   374→  const placeId = def.place;
+   375→  if ((placeId === T.DOOR || placeId === T.STEELDOOR) && tileAt(g, x, y - 1) !== T.AIR)
+   376→    return { ok: false, why: "нужно 2 м высоты" };
+   377→  if (placeId === T.SOLAR && !isSky(g, x, y))
+   378→    return { ok: false, why: "панели нужно открытое небо" };
+   379→  let support = false;
+   380→  const nb = [idxOf(x - 1, y), idxOf(x + 1, y), idxOf(x, y - 1), idxOf(x, y + 1)];
+   381→  for (const n of nb) {
+   382→    const t = g.tiles[n];
+   383→    if (isSolid(g, n) || t === T.LADDER || t === T.WIRE || (t !== T.AIR && DEFS[t].device)) support = true;
+   384→  }
+   385→  if (placeId === T.LADDER) support = true;
+   386→  if (!support) return { ok: false, why: "нет опоры рядом" };
+   387→  return { ok: true, why: "" };
+   388→}
+   389→
+   390→export function placeAt(g: Game, wx: number, wy: number): boolean {
+   391→  const chk = canPlaceAt(g, wx, wy);
+   392→  if (!chk.ok) {
+   393→    if (chk.why && chk.why !== "занято" && chk.why !== "далеко")
+   394→      pushMsg(g, `Нельзя поставить: ${chk.why}.`, "warn");
+   395→    return false;
+   396→  }
+   397→  const x = Math.floor(wx), y = Math.floor(wy);
+   398→  const item = g.sel as ItemId;
+   399→  const placeId = ITEMS[item].place!;
+   400→  const i = idxOf(x, y);
+   401→  g.tiles[i] = placeId;
+   402→  g.hpArr[i] = DEFS[placeId].hp;
+   403→  g.inv[item] = (g.inv[item] ?? 0) - 1;
+   404→  const m: DeviceMeta = {};
+   405→  if (placeId === T.WATERTANK) m.water = 45;
+   406→  if (placeId === T.FOODCRATE) m.food = 25;
+   407→  if (placeId === T.GENERATOR) { m.fuel = 0; m.on = false; }
+   408→  if (placeId === T.STOVE || placeId === T.CAMPFIRE) m.on = true;
+   409→  if (placeId === T.DOOR || placeId === T.STEELDOOR) {
+   410→    m.open = false; m.top = idxOf(x, y - 1);
+   411→    g.tiles[m.top] = placeId;
+   412→    g.hpArr[m.top] = DEFS[placeId].hp;
+   413→    g.meta.set(m.top, { pair: i });
+   414→  }
+   415→  if (placeId === T.HATCH) m.open = false;
+   416→  if (DEFS[placeId].device) g.meta.set(i, m);
+   417→  recomputeColumn(g, x);
+   418→  g.dirtySeal = true; g.dirtyPower = true;
+   419→  g.stats.placed++;
+   420→  return true;
+   421→}
+   422→
+   423→// ---------- взаимодействие ----------
+   424→export function nearestDevice(g: Game): { i: number; kind: string; d: number } | null {
+   425→  const p = g.player;
+   426→  let best: { i: number; kind: string; d: number } | null = null;
+   427→  const cx = Math.floor(p.x), cy = Math.floor(p.y - 0.9);
+   428→  for (let dy = -2; dy <= 3; dy++)
+   429→    for (let dx = -3; dx <= 3; dx++) {
+   430→      const x = cx + dx, y = cy + dy;
+   431→      if (x < 0 || y < 0 || x >= g.W || y >= g.H) continue;
+   432→      const i = idxOf(x, y);
+   433→      const dev = DEFS[g.tiles[i]].device;
+   434→      if (!dev) continue;
+   435→      const d = Math.hypot(x + 0.5 - p.x, y + 0.5 - (p.y - 0.9));
+   436→      if (d < 2.8 && (!best || d < best.d)) best = { i, kind: dev, d };
+   437→    }
+   438→  return best;
+   439→}
+   440→
+   441→export function canSleep(g: Game): boolean {
+   442→  const p = g.player;
+   443→  const cx = Math.floor(p.x), cy = Math.floor(p.y - 0.9);
+   444→  let bed = false;
+   445→  for (let dy = -3; dy <= 3; dy++) for (let dx = -4; dx <= 4; dx++)
+   446→    if (tileAt(g, cx + dx, cy + dy) === T.BED) bed = true;
+   447→  if (!bed) return false;
+   448→  for (const e of g.enemies) if (Math.hypot(e.x - p.x, e.y - p.y) < 18) return false;
+   449→  return true;
+   450→}
+   451→
+   452→export function interact(g: Game) {
+   453→  const n = nearestDevice(g);
+   454→  if (!n) return;
+   455→  const i = n.i;
+   456→  const m = g.meta.get(i);
+   457→  if (n.kind === "door" || n.kind === "hatch") {
+   458→    const bottom = m?.pair !== undefined ? m.pair : i;
+   459→    const bm = g.meta.get(bottom);
+   460→    if (bm) {
+   461→      bm.open = !bm.open;
+   462→      g.dirtySeal = true;
+   463→      pushMsg(g, bm.open ? "Открыто." : "Закрыто.", "info");
+   464→    }
+   465→  } else if (n.kind === "generator" && m) {
+   466→    if ((g.inv.fuel ?? 0) > 0) {
+   467→      g.inv.fuel!--;
+   468→      m.fuel = (m.fuel ?? 0) + 5;
+   469→      m.on = true;
+   470→      g.dirtyPower = true;
+   471→      pushMsg(g, `Генератор заправлен: запас ${m.fuel!.toFixed(1)} дн.`, "good");
+   472→    } else {
+   473→      m.on = !(m.on ?? false);
+   474→      g.dirtyPower = true;
+   475→      pushMsg(g, m.on ? "Генератор включён (без топлива не заработает)." : "Генератор выключен.", m.on ? "warn" : "info");
+   476→    }
+   477→  } else if ((n.kind === "stove" || n.kind === "campfire") && m) {
+   478→    m.on = !(m.on ?? false);
+   479→    pushMsg(g, m.on ? "Огонь разожжён." : "Огонь потушен.", "info");
+   480→  } else if (n.kind === "watertank") {
+   481→    pushMsg(g, `В цистерне ${Math.floor(m?.water ?? 0)} л воды.`, "info");
+   482→  } else if (n.kind === "foodcrate") {
+   483→    pushMsg(g, `В ящике ${Math.floor(m?.food ?? 0)} сут. запасов.`, "info");
+   484→  } else if (n.kind === "bed") {
+   485→    if (canSleep(g)) { g.sleep = true; pushMsg(g, "Засыпаем до утра…", "good"); }
+   486→    else pushMsg(g, "Не уснуть: рядом враг или кровати нет в досягаемости.", "warn");
+   487→  } else if (n.kind === "radio") {
+   488→    pushMsg(g, "Радио шипит: «…экстренные сводки каждые два часа…»", "radio");
+   489→  }
+   490→}
+   491→
+   492→// ---------- выстрел ----------
+   493→export function shootOnce(g: Game): boolean {
+   494→  if (g.sel !== "shotgun") return false;
+   495→  if ((g.inv.ammo ?? 0) <= 0) { pushMsg(g, "Нет патронов! Купите в магазине (B).", "warn"); return false; }
+   496→  const p = g.player;
+   497→  const wx = g.input.wx ?? p.x + p.facing * 3;
+   498→  const wy = g.input.wy ?? p.y - 1;
+   499→  const ang = Math.atan2(wy - (p.y - 1), wx - p.x);
+   500→  g.inv.ammo!--;
+   501→  p.swing = 0.25;
+   502→  const dx = Math.cos(ang), dy = Math.sin(ang);
+   503→  spawnParticles(g, p.x + dx * 0.8, p.y - 1 + dy * 0.8, 4, "spark");
+   504→  let hit: Enemy | null = null;
+   505→  let tHit = 9.6;
+   506→  for (const e of g.enemies) {
+   507→    for (let t = 0.4; t < 9.6; t += 0.2) {
+   508→      const bx = p.x + dx * t, by = p.y - 1 + dy * t;
+   509→      const cell = tileAt(g, Math.floor(bx), Math.floor(by));
+   510→      if (DEFS[cell].solid && cell !== T.LADDER) break;
+   511→      if (Math.hypot(bx - e.x, by - (e.y - 0.8)) < 0.8) { if (t < tHit) { tHit = t; hit = e; } break; }
+   512→    }
+   513→  }
+   514→  if (hit) {
+   515→    hit.hp -= 34;
+   516→    spawnParticles(g, hit.x, hit.y - 0.8, 8, hit.kind === "robot" ? "spark" : "blood");
+   517→    if (hit.hp <= 0) killEnemy(g, hit);
+   518→  }
+   519→  return true;
+   520→}
+   521→
+   522→function killEnemy(g: Game, e: Enemy) {
+   523→  const k = g.enemies.indexOf(e);
+   524→  if (k >= 0) g.enemies.splice(k, 1);
+   525→  g.stats.kills++;
+   526→  spawnParticles(g, e.x, e.y - 0.8, 10, e.kind === "robot" ? "spark" : "blood");
+   527→  const names: Record<string, string> = { zombie: "Мертвец", robot: "Машина", raider: "Мародёр" };
+   528→  pushMsg(g, `${names[e.kind]} уничтожен (всего ${g.stats.kills}).`, "good");
+   529→}
+   530→
+   531→export function hurtPlayer(g: Game, dmg: number, cause: string) {
+   532→  const p = g.player;
+   533→  if (g.phase === "over") return;
+   534→  p.hp -= dmg;
+   535→  p.hurtT = 0.4;
+   536→  g.stats.dmg += dmg;
+   537→  g.lastHurt = cause;
+   538→  g.shake = Math.max(g.shake, 0.25);
+   539→  if (p.hp <= 0) die(g, cause);
+   540→}
+   541→
+   542→function die(g: Game, cause: string) {
+   543→  g.phase = "over";
+   544→  g.win = false;
+   545→  g.cause = cause;
+   546→}
+   547→
+   548→// ---------- враги ----------
+   549→function spawnEnemy(g: Game, kind: Enemy["kind"], x?: number) {
+   550→  if (g.enemies.length > 26) return;
+   551→  let sx: number;
+   552→  if (x !== undefined) sx = x;
+   553→  else {
+   554→    sx = Math.random() < 0.5 ? irnd(2, 14) : irnd(g.W - 15, g.W - 3);
+   555→    if (Math.abs(sx - g.player.x) < 20) sx = Math.round(g.player.x + (sx < g.W / 2 ? -30 : 30));
+   556→    sx = clamp(sx, 2, g.W - 3);
+   557→  }
+   558→  const y = surfaceY(g, sx) - 2.6;
+   559→  const hp = kind === "zombie" ? 45 : kind === "robot" ? 115 : 85;
+   560→  g.enemies.push({
+   561→    kind, x: sx + 0.5, y, vx: 0, vy: 0, hp, maxhp: hp,
+   562→    onGround: false, meleeCd: 0, shootCd: rnd(1, 2), anim: Math.random() * 6,
+   563→    tBreak: 0, breakIdx: -1, despawn: 0,
+   564→  });
+   565→}
+   566→
+   567→function losClear(g: Game, x0: number, y0: number, x1: number, y1: number): boolean {
+   568→  const steps = Math.ceil(Math.hypot(x1 - x0, y1 - y0) * 2);
+   569→  for (let s = 1; s < steps; s++) {
+   570→    const t = s / steps;
+   571→    const x = Math.floor(x0 + (x1 - x0) * t), y = Math.floor(y0 + (y1 - y0) * t);
+   572→    const id = tileAt(g, x, y);
+   573→    if (DEFS[id].solid && !DEFS[id].transparent) return false;
+   574→    if (id === T.DOOR || id === T.STEELDOOR || id === T.HATCH) return false;
+   575→  }
+   576→  return true;
+   577→}
+   578→
+   579→interface Body { x: number; y: number; vx: number; vy: number; onGround: boolean; }
+   580→
+   581→function collideBody(g: Game, b: Body, w: number, h: number): boolean {
+   582→  const x0 = Math.floor(b.x - w), x1 = Math.floor(b.x + w);
+   583→  const y0 = Math.floor(b.y - h + 0.02), y1 = Math.floor(b.y - 0.02);
+   584→  for (let yy = y0; yy <= y1; yy++)
+   585→    for (let xx = x0; xx <= x1; xx++)
+   586→      if (isSolid(g, idxOf(clamp(xx, 0, g.W - 1), clamp(yy, 0, g.H - 1)))) return true;
+   587→  return false;
+   588→}
+   589→
+   590→function moveBody(g: Game, b: Body, dt: number, wishX: number, wantJump: boolean, w: number, h: number): { hitWall: boolean; wallIdx: number } {
+   591→  const midI = idxOf(clamp(Math.floor(b.x), 0, g.W - 1), clamp(Math.floor(b.y - h * 0.5), 0, g.H - 1));
+   592→  const inWater = g.water[midI] === 1;
+   593→  b.vy += GRAV * (inWater ? 0.22 : 1) * dt;
+   594→  if (inWater) b.vy = clamp(b.vy, -3, 2.2);
+   595→  b.vx = wishX;
+   596→  b.x += b.vx * dt;
+   597→  let hitWall = false, wallIdx = -1;
+   598→  if (collideBody(g, b, w, h)) {
+   599→    // автошаг на блок высотой 1
+   600→    const lifted: Body = { ...b, y: b.y - 1.08 };
+   601→    if (b.onGround && !collideBody(g, lifted, w, h)) {
+   602→      b.y -= 1.08;
+   603→    } else {
+   604→      b.x -= b.vx * dt;
+   605→      hitWall = true;
+   606→      const fx = clamp(Math.floor(b.x + Math.sign(b.vx || 1) * (w + 0.1)), 0, g.W - 1);
+   607→      wallIdx = idxOf(fx, Math.floor(b.y - 0.6));
+   608→    }
+   609→  }
+   610→  b.y += b.vy * dt;
+   611→  if (collideBody(g, b, w, h)) {
+   612→    if (b.vy > 0) { b.y = Math.floor(b.y); b.onGround = true; }
+   613→    else { b.y = Math.floor(b.y - h) + 1 + h; }
+   614→    b.vy = 0;
+   615→  } else if (b.vy > 0.1) {
+   616→    b.onGround = false;
+   617→  }
+   618→  if (wantJump && b.onGround) { b.vy = -JUMP_V * (inWater ? 0.55 : 1); b.onGround = false; }
+   619→  if (b.y > g.H + 3) { b.y = 2; b.vy = 0; }
+   620→  b.x = clamp(b.x, 1.5, g.W - 1.5);
+   621→  b.y = clamp(b.y, 1, g.H - 0.01);
+   622→  return { hitWall, wallIdx };
+   623→}
+   624→
+   625→function enemyAI(g: Game, e: Enemy, dt: number) {
+   626→  const p = g.player;
+   627→  const dx = p.x - e.x, dy = (p.y - 1) - (e.y - 0.9);
+   628→  const dist = Math.hypot(dx, dy);
+   629→  const names: Record<string, string> = { zombie: "мертвец", robot: "машина", raider: "мародёр" };
+   630→  const speedBase = e.kind === "zombie" ? 1.55 : e.kind === "raider" ? 2.1 : 1.35;
+   631→  const daySlow = e.kind === "zombie" && daylight(g) > 0.3 ? 0.4 : 1;
+   632→  e.meleeCd -= dt; e.shootCd -= dt;
+   633→
+   634→  let wish: number;
+   635→  const ranged = e.kind === "raider" || e.kind === "robot";
+   636→  const inRange = ranged && dist < 9 && dist > 1.4;
+   637→  if (inRange && losClear(g, e.x, e.y - 0.9, p.x, p.y - 1)) {
+   638→    if (e.shootCd <= 0) {
+   639→      e.shootCd = e.kind === "robot" ? 1.15 : 1.5;
+   640→      const ang = Math.atan2(dy, dx) + rnd(-0.05, 0.05);
+   641→      g.bullets.push({ x: e.x, y: e.y - 0.9, vx: Math.cos(ang) * 26, vy: Math.sin(ang) * 26, life: 1.1, enemy: true, dmg: e.kind === "robot" ? 12 : 10 });
+   642→      spawnParticles(g, e.x + Math.cos(ang) * 0.8, e.y - 0.9 + Math.sin(ang) * 0.8, 2, "spark");
+   643→    }
+   644→    wish = dist > 4 ? Math.sign(dx) * speedBase * 0.5 : 0;
+   645→  } else {
+   646→    wish = Math.abs(dx) > 0.3 ? Math.sign(dx) * speedBase * daySlow : 0;
+   647→  }
+   648→
+   649→  const r = moveBody(g, e, dt, wish, false, 0.34, 1.7);
+   650→  // прыжок: через ступеньки и при упоре в стену
+   651→  if (Math.abs(dx) > 0.4 && e.onGround && Math.random() < dt * (r.hitWall ? 4 : 1.1))
+   652→    e.vy = -JUMP_V * 0.92;
+   653→  e.anim += Math.abs(wish) * dt * 3;
+   654→
+   655→  // ближняя атака
+   656→  if (Math.abs(dx) < 1.25 && Math.abs(dy) < 1.7 && e.meleeCd <= 0) {
+   657→    e.meleeCd = 1.0;
+   658→    hurtPlayer(g, e.kind === "zombie" ? 7 : e.kind === "raider" ? 9 : 11, names[e.kind]);
+   659→  }
+   660→
+   661→  // ломание блока перед собой
+   662→  if (r.hitWall && Math.abs(dx) > 0.3) {
+   663→    const wi = r.wallIdx;
+   664→    const id = g.tiles[wi];
+   665→    if (id !== T.AIR && id !== T.BEDROCK && isSolid(g, wi)) {
+   666→      const dps = e.kind === "raider" ? 14 : e.kind === "robot" ? 10 : 7;
+   667→      g.hpArr[wi] = Math.max(0, g.hpArr[wi] - dps * dt);
+   668→      spawnParticles(g, (wi % g.W) + 0.5, Math.floor(wi / g.W) + 0.5, 1, "dust");
+   669→      if (g.hpArr[wi] <= 0) {
+   670→        breakTile(g, wi, false, true);
+   671→        pushMsg(g, `${names[e.kind][0].toUpperCase()}${names[e.kind].slice(1)} проломил ${DEFS[id].name.toLowerCase()}!`, "bad");
+   672→        g.shake = Math.max(g.shake, 0.3);
+   673→      }
+   674→    }
+   675→  }
+   676→  // утопление
+   677→  const headI = idxOf(clamp(Math.floor(e.x), 0, g.W - 1), clamp(Math.floor(e.y - 1.4), 0, g.H - 1));
+   678→  if (g.water[headI]) {
+   679→    e.hp -= 3 * dt;
+   680→    if (e.hp <= 0) { killEnemy(g, e); return; }
+   681→  }
+   682→  e.despawn += dt;
+   683→  if (e.despawn > 25 && dist > 55) {
+   684→    const k = g.enemies.indexOf(e);
+   685→    if (k >= 0) g.enemies.splice(k, 1);
+   686→  }
+   687→}
+   688→
+   689→// ---------- свет/среда ----------
+   690→export function daylight(g: Game): number {
+   691→  const tod = g.tod;
+   692→  if (tod < 0.25 || tod > 0.75) return 0;
+   693→  return clamp(Math.sin(((tod - 0.25) / 0.5) * Math.PI) * 1.35, 0, 1);
+   694→}
+   695→
+   696→function playerShield(g: Game): number {
+   697→  const p = g.player;
+   698→  const x = clamp(Math.floor(p.x), 0, g.W - 1);
+   699→  if (inSolid(g)) return 0; // фантом внутри породы — защиты нет
+   700→  let sum = 0;
+   701→  for (let y = Math.floor(p.y - 1.8); y >= 0; y--) {
+   702→    const i = idxOf(x, y);
+   703→    if (isAirtight(g, i)) sum += DEFS[g.tiles[i]].shield;
+   704→    if (isSky(g, x, y)) break;
+   705→  }
+   706→  const depth = Math.max(0, g.surf[x] - (p.y - 0.9));
+   707→  return Math.min(0.95, sum / 9 + depth * 0.028);
+   708→}
+   709→
+   710→function sealScan(g: Game) {
+   711→  const p = g.player;
+   712→  g.roomCells.clear();
+   713→  const px = clamp(Math.floor(p.x), 0, g.W - 1);
+   714→  const start = idxOf(px, clamp(Math.floor(p.y - 0.9), 0, g.H - 1));
+   715→  if (DEFS[g.tiles[start]].solid) { g.sealed = false; g.filterOk = false; return; }
+   716→  const seen = new Set<number>([start]);
+   717→  const q: number[] = [start];
+   718→  let isSealed = !isSky(g, px, Math.floor(p.y - 0.9));
+   719→  while (q.length) {
+   720→    const i = q.pop()!;
+   721→    g.roomCells.add(i);
+   722→    const x = i % g.W, y = Math.floor(i / g.W);
+   723→    for (let k = 0; k < 4; k++) {
+   724→      const nx = x + (k === 0 ? -1 : k === 1 ? 1 : 0);
+   725→      const ny = y + (k === 2 ? -1 : k === 3 ? 1 : 0);
+   726→      if (nx < 0 || ny < 0 || nx >= g.W || ny >= g.H) { isSealed = false; continue; }
+   727→      const n = idxOf(nx, ny);
+   728→      if (seen.has(n) || isAirtight(g, n)) continue;
+   729→      seen.add(n);
+   730→      q.push(n);
+   731→      if (isSky(g, nx, ny)) isSealed = false;
+   732→    }
+   733→  }
+   734→  g.sealed = isSealed;
+   735→  g.filterOk = false;
+   736→  for (const c of g.roomCells)
+   737→    if (g.tiles[c] === T.FILTER && g.powered.has(c)) { g.filterOk = true; break; }
+   738→}
+   739→
+   740→function powerScan(g: Game) {
+   741→  g.powered.clear();
+   742→  const conduct = (id: number) =>
+   743→    id === T.WIRE || id === T.GENERATOR || id === T.SOLAR || id === T.LAMP || id === T.HEATER || id === T.FILTER;
+   744→  for (const [i, m] of g.meta) {
+   745→    const id = g.tiles[i];
+   746→    const isSrc =
+   747→      (id === T.GENERATOR && (m.on ?? false) && (m.fuel ?? 0) > 0) ||
+   748→      (id === T.SOLAR && daylight(g) > 0.06);
+   749→    if (!isSrc || g.powered.has(i)) continue;
+   750→    const q = [i];
+   751→    g.powered.add(i);
+   752→    while (q.length) {
+   753→      const c = q.pop()!;
+   754→      const x = c % g.W, y = Math.floor(c / g.W);
+   755→      for (let k = 0; k < 4; k++) {
+   756→        const nx = x + (k === 0 ? -1 : k === 1 ? 1 : 0);
+   757→        const ny = y + (k === 2 ? -1 : k === 3 ? 1 : 0);
+   758→        if (nx < 0 || ny < 0 || nx >= g.W || ny >= g.H) continue;
+   759→        const n = idxOf(nx, ny);
+   760→        if (g.powered.has(n) || !conduct(g.tiles[n])) continue;
+   761→        g.powered.add(n);
+   762→        q.push(n);
+   763→      }
+   764→    }
+   765→  }
+   766→}
+   767→
+   768→// ---------- вода ----------
+   769→function updateWater(g: Game) {
+   770→  if (g.floodStage === "none" || g.floodStage === "done" || g.floodLevel < 0) return;
+   771→  const level = g.floodLevel;
+   772→  g.water.fill(0);
+   773→  const q: number[] = [];
+   774→  const enq = (x: number, y: number) => {
+   775→    if (x < 0 || y < 0 || x >= g.W || y >= g.H) return;
+   776→    if (y < level) return;
+   777→    const i = idxOf(x, y);
+   778→    if (g.water[i] || isSolid(g, i)) return;
+   779→    g.water[i] = 1;
+   780→    q.push(i);
+   781→  };
+   782→  for (let x = 0; x < g.W; x++) {
+   783→    if (x > 4 && x < g.W - 5) continue;
+   784→    for (let y = level; y < g.H; y++) enq(x, y);
+   785→  }
+   786→  while (q.length) {
+   787→    const i = q.pop()!;
+   788→    const x = i % g.W, y = Math.floor(i / g.W);
+   789→    enq(x - 1, y); enq(x + 1, y); enq(x, y + 1); enq(x, y - 1);
+   790→  }
+   791→}
+   792→
+   793→function avgSurface(g: Game): number {
+   794→  let s = 0;
+   795→  for (let x = 0; x < g.W; x += 4) s += g.surf[x];
+   796→  return Math.round(s / Math.ceil(g.W / 4));
+   797→}
+   798→
+   799→function floodProgress(g: Game) {
+   800→  const d = g.disaster;
+   801→  if (!d.flood) return;
+   802→  const sDays = g.day - PREP_DAYS + g.tod;
+   803→  const avg = avgSurface(g);
+   804→  if (sDays < 0) { g.floodStage = "none"; g.floodLevel = -1; return; }
+   805→  if (sDays < 2.5) {
+   806→    g.floodStage = "rise";
+   807→    g.floodLevel = Math.round(avg + 1 - 8 * (sDays / 2.5));
+   808→  } else if (sDays < 5.5) {
+   809→    g.floodStage = "hold";
+   810→    g.floodLevel = Math.round(avg - 7);
+   811→  } else if (sDays < 8.5) {
+   812→    g.floodStage = "recede";
+   813→    g.floodLevel = Math.round(avg - 7 + ((sDays - 5.5) / 3) * 8);
+   814→  } else {
+   815→    g.floodStage = "done";
+   816→    g.floodLevel = -1;
+   817→  }
+   818→}
+   819→
+   820→// ---------- метеоры / взрывы / толчки ----------
+   821→function explode(g: Game, x: number, y: number, r: number) {
+   822→  for (let dy = -r - 1; dy <= r + 1; dy++)
+   823→    for (let dx = -r - 1; dx <= r + 1; dx++) {
+   824→      const tx = Math.floor(x + dx), ty = Math.floor(y + dy);
+   825→      if (tx < 0 || ty < 0 || tx >= g.W || ty >= g.H) continue;
+   826→      const d = Math.hypot(tx + 0.5 - x, ty + 0.5 - y);
+   827→      if (d > r) continue;
+   828→      const i = idxOf(tx, ty);
+   829→      const id = g.tiles[i];
+   830→      if (id === T.AIR || id === T.BEDROCK) continue;
+   831→      if (d < r * 0.6) breakTile(g, i, false, true);
+   832→      else g.hpArr[i] = Math.max(0, g.hpArr[i] - 120 * (1 - d / r));
+   833→      if (g.tiles[i] !== T.AIR && g.tiles[i] !== T.BEDROCK && g.hpArr[i] <= 0)
+   834→        breakTile(g, i, false, true);
+   835→    }
+   836→  const p = g.player;
+   837→  const pd = Math.hypot(p.x - x, p.y - 0.9 - y);
+   838→  if (pd < r + 2.5) hurtPlayer(g, (1 - pd / (r + 2.5)) * 70, "взрыв метеорита");
+   839→  for (const e of [...g.enemies]) {
+   840→    const ed = Math.hypot(e.x - x, e.y - 0.9 - y);
+   841→    if (ed < r + 2) { e.hp -= (1 - ed / (r + 2)) * 90; if (e.hp <= 0) killEnemy(g, e); }
+   842→  }
+   843→  g.shake = Math.max(g.shake, 0.8);
+   844→  for (let n = 0; n < 26; n++) {
+   845→    const a = Math.random() * Math.PI * 2, sp = rnd(2, 9);
+   846→    g.parts.push({ x, y, vx: Math.cos(a) * sp, vy: Math.sin(a) * sp - 3, life: rnd(0.4, 1.2), max: 1.2, kind: Math.random() < 0.5 ? "fire" : "smoke", size: rnd(3, 9) });
+   847→  }
+   848→  g.dirtySeal = true; g.dirtyPower = true;
+   849→}
+   850→
+   851→function doQuake(g: Game) {
+   852→  const mag = rnd(4.5, 7.6);
+   853→  g.shake = Math.max(g.shake, 1.4 + (mag - 4.5) * 0.3);
+   854→  pushMsg(g, `Землетрясение! Магнитуда ${mag.toFixed(1)} — держитесь!`, "bad");
+   855→  const n = Math.round(20 + mag * 7);
+   856→  for (let k = 0; k < n; k++) {
+   857→    const x = irnd(2, g.W - 3);
+   858→    const depth = Math.floor(Math.abs(rnd(0, 1) - rnd(0, 1)) * 14);
+   859→    const y = clamp(g.surf[x] + depth, 1, g.H - 3);
+   860→    const i = idxOf(x, y);
+   861→    if (g.tiles[i] === T.AIR || g.tiles[i] === T.BEDROCK) continue;
+   862→    g.hpArr[i] -= mag * rnd(4, 9);
+   863→    if (g.hpArr[i] <= 0) {
+   864→      breakTile(g, i, false, true);
+   865→      spawnParticles(g, x + 0.5, y + 0.5, 5, "dust");
+   866→    }
+   867→  }
+   868→  g.dirtySeal = true; g.dirtyPower = true;
+   869→}
+   870→
+   871→function updateMeteors(g: Game, dt: number) {
+   872→  if (!g.disaster.meteorsPerDay || g.phase !== "surv") return;
+   873→  g.timers.meteorT -= dt;
+   874→  if (g.timers.meteorT <= 0) {
+   875→    g.timers.meteorT = DAY_LEN / (g.disaster.meteorsPerDay * rnd(0.7, 1.3));
+   876→    const x = clamp(g.player.x + rnd(-45, 45), 3, g.W - 4);
+   877→    g.meteors.push({ x, y: -3, vx: rnd(-2.5, 2.5), vy: rnd(11, 15) });
+   878→    if (g.inv.radio) pushMsg(g, "Радио: свист в небе — падает!", "radio");
+   879→  }
+   880→  for (const m of [...g.meteors]) {
+   881→    m.x += m.vx * dt; m.y += m.vy * dt;
+   882→    if (Math.random() < dt * 40)
+   883→      g.parts.push({ x: m.x, y: m.y, vx: rnd(-1, 1), vy: rnd(-1, 0), life: 0.5, max: 0.5, kind: "fire", size: rnd(3, 6) });
+   884→    const cellId = tileAt(g, Math.floor(m.x), Math.floor(m.y));
+   885→    if ((m.y > 0 && cellId !== T.AIR && cellId !== T.WATER) || m.y > g.H - 3) {
+   886→      explode(g, m.x, m.y, 2.7);
+   887→      const k = g.meteors.indexOf(m);
+   888→      if (k >= 0) g.meteors.splice(k, 1);
+   889→    }
+   890→  }
+   891→}
+   892→
+   893→// ---------- частицы ----------
+   894→function spawnParticles(g: Game, x: number, y: number, n: number, kind: Particle["kind"]) {
+   895→  for (let i = 0; i < n; i++) {
+   896→    const a = Math.random() * Math.PI * 2;
+   897→    const sp = rnd(0.5, 3);
+   898→    g.parts.push({
+   899→      x, y, vx: Math.cos(a) * sp, vy: Math.sin(a) * sp - 1,
+   900→      life: rnd(0.3, 0.9), max: 0.9, kind, size: kind === "dust" ? rnd(2, 5) : rnd(2, 4),
+   901→    });
+   902→  }
+   903→  if (g.parts.length > 600) g.parts.splice(0, g.parts.length - 600);
+   904→}
+   905→
+   906→function updateParticles(g: Game, dt: number) {
+   907→  for (const p of [...g.parts]) {
+   908→    p.life -= dt;
+   909→    if (p.life <= 0) { g.parts.splice(g.parts.indexOf(p), 1); continue; }
+   910→    p.x += p.vx * dt; p.y += p.vy * dt;
+   911→    if (p.kind === "smoke" || p.kind === "fire" || p.kind === "spark") p.vy -= 6 * dt;
+   912→    if (p.kind === "dust" || p.kind === "blood") p.vy += 8 * dt;
+   913→    if (p.kind === "ash" || p.kind === "snow") { p.vx += Math.sin(g.time * 2 + p.y) * dt * 0.6; p.vy += 1.2 * dt; }
+   914→    if (p.kind === "rain") p.vy += 14 * dt;
+   915→    if (p.kind === "gas") { p.vx += Math.sin(g.time + p.x) * dt; p.vy -= 0.4 * dt; }
+   916→    if (p.kind === "bubble") p.vy -= 2.5 * dt;
+   917→  }
+   918→}
+   919→
+   920→function spawnWeather(g: Game, dt: number) {
+   921→  const d = g.disaster;
+   922→  const halfW = g.input.cw / 2 / (TILE * g.cam.z);
+   923→  const camL = g.cam.x - halfW, camR = g.cam.x + halfW;
+   924→  const camT = g.cam.y - g.input.ch / 2 / (TILE * g.cam.z);
+   925→  const wet = g.floodStage === "rise" || g.floodStage === "hold";
+   926→  const raining = wet || (g.phase === "prep" && d.flood);
+   927→  if (raining && Math.random() < 70 * dt) {
+   928→    g.parts.push({ x: rnd(camL, camR), y: camT - 1, vx: 2.5, vy: 0, life: 6, max: 6, kind: "rain", size: 9 });
+   929→  }
+   930→  if (d.ash && g.phase !== "prep" && Math.random() < 16 * dt) {
+   931→    g.parts.push({ x: rnd(camL, camR), y: camT - 1, vx: rnd(-1, 1), vy: 0, life: 7, max: 7, kind: "ash", size: rnd(2, 3.5) });
+   932→  }
+   933→  if (d.temp !== undefined && d.temp < -35 && !d.ash && g.phase !== "prep" && Math.random() < 16 * dt) {
+   934→    g.parts.push({ x: rnd(camL, camR), y: camT - 1, vx: rnd(-1, 1), vy: 0, life: 7, max: 7, kind: "snow", size: rnd(2, 3.5) });
+   935→  }
+   936→  if (d.gas && g.phase !== "prep" && Math.random() < 9 * dt) {
+   937→    g.parts.push({ x: rnd(camL, camR), y: rnd(camT, camT + 20), vx: rnd(-0.5, 0.5), vy: rnd(-0.3, 0.3), life: 4, max: 4, kind: "gas", size: rnd(8, 18) });
+   938→  }
+   939→}
+   940→
+   941→// ---------- нужды ----------
+   942→function findNearDevice(g: Game, tileId: number, r: number): number | null {
+   943→  const p = g.player;
+   944→  const cx = Math.floor(p.x), cy = Math.floor(p.y - 0.9);
+   945→  let best: number | null = null, bd = 1e9;
+   946→  for (const [i] of g.meta) {
+   947→    if (g.tiles[i] !== tileId) continue;
+   948→    const x = i % g.W, y = Math.floor(i / g.W);
+   949→    const d = Math.hypot(x - cx, y - cy);
+   950→    if (d <= r && d < bd) { bd = d; best = i; }
+   951→  }
+   952→  return best;
+   953→}
+   954→
+   955→export function envTemp(g: Game): number {
+   956→  const p = g.player;
+   957→  const x = clamp(Math.floor(p.x), 0, g.W - 1);
+   958→  const depth = inSolid(g) ? 0 : Math.max(0, g.surf[x] - (p.y - 0.9));
+   959→  let env = g.outTemp + depth * 0.85 + (g.sealed ? 6 : 0);
+   960→  for (const [i, m] of g.meta) {
+   961→    const id = g.tiles[i];
+   962→    const dx = (i % g.W) + 0.5 - p.x, dy = Math.floor(i / g.W) + 0.5 - (p.y - 0.9);
+   963→    const dd = Math.hypot(dx, dy);
+   964→    if (id === T.HEATER && g.powered.has(i) && dd < 6) env += 26 * (1 - dd / 8);
+   965→    if (id === T.STOVE && (m.on ?? false) && dd < 7) env += 24 * (1 - dd / 9);
+   966→    if (id === T.CAMPFIRE && (m.on ?? false) && dd < 5) env += 16 * (1 - dd / 7);
+   967→  }
+   968→  return env;
+   969→}
+   970→
+   971→// фантомная камера не имеет тела: внутри сплошной породы нет ни воздуха, ни защиты
+   972→function inSolid(g: Game): boolean {
+   973→  const p = g.player;
+   974→  const i = idxOf(clamp(Math.floor(p.x), 0, g.W - 1), clamp(Math.floor(p.y - 0.9), 0, g.H - 1));
+   975→  return DEFS[g.tiles[i]].solid;
+   976→}
+   977→
+   978→function needsUpdate(g: Game, dt: number) {
+   979→  const p = g.player;
+   980→  const d = g.disaster;
+   981→  const dayF = dt / DAY_LEN;
+   982→
+   983→  p.hunger = Math.max(0, p.hunger - 55 * dayF);
+   984→  p.thirst = Math.max(0, p.thirst - 75 * dayF);
+   985→  p.eatCd -= dt; p.drinkCd -= dt; p.medCd -= dt;
+   986→
+   987→  if (p.hunger < 40 && p.eatCd <= 0) {
+   988→    const crate = findNearDevice(g, T.FOODCRATE, 7);
+   989→    if (crate !== null && (g.meta.get(crate)?.food ?? 0) > 0) {
+   990→      const cm = g.meta.get(crate)!;
+   991→      cm.food = (cm.food ?? 0) - 1;
+   992→      p.hunger = Math.min(100, p.hunger + 60);
+   993→      p.eatCd = 6;
+   994→      g.stats.eaten++;
+   995→    }
+   996→  }
+   997→  if (p.thirst < 40 && p.drinkCd <= 0) {
+   998→    const tank = findNearDevice(g, T.WATERTANK, 7);
+   999→    if (tank !== null && (g.meta.get(tank)?.water ?? 0) > 0) {
+  1000→      const tm = g.meta.get(tank)!;
+  1001→      tm.water = Math.max(0, (tm.water ?? 0) - 3);
+  1002→      p.thirst = Math.min(100, p.thirst + 55);
+  1003→      p.drinkCd = 5;
+  1004→    }
+  1005→  }
+  1006→  if (p.medCd <= 0 && (p.hp < 45 || p.sick) && (g.inv.medkit ?? 0) > 0) {
+  1007→    g.inv.medkit = (g.inv.medkit ?? 0) - 1;
+  1008→    p.hp = Math.min(100, p.hp + 40);
+  1009→    p.sick = false;
+  1010→    p.medCd = 30;
+  1011→    pushMsg(g, "Аптечка использована.", "good");
+  1012→  }
+  1013→
+  1014→  // дыхание — фантом не дышит и не тонет
+  1015→  p.breath = 1;
+  1016→
+  1017→  // температура
+  1018→  const env = envTemp(g);
+  1019→  const target = clamp(((env + 15) / 40) * 100, 0, 100);
+  1020→  p.warm = clamp(p.warm + (target - p.warm) * (dt / (0.6 * DAY_LEN)), 0, 100);
+  1021→
+  1022→  // радиация
+  1023→  const sDays = g.day - PREP_DAYS + g.tod;
+  1024→  let radNow = 0;
+  1025→  if (d.rad && sDays >= 0) radNow = d.rad.l0 * Math.pow(d.rad.decay, sDays);
+  1026→  g.radLevel = radNow;
+  1027→  if (radNow > 0) {
+  1028→    const shield = playerShield(g);
+  1029→    const mul = g.sealed ? (g.filterOk ? 0.02 : 0.35) : 1;
+  1030→    p.dose = Math.min(100, p.dose + radNow * (1 - shield) * mul * dayF);
+  1031→    if (p.dose >= 100) { die(g, "лучевая болезнь"); return; }
+  1032→  }
+  1033→
+  1034→  // токсичный газ
+  1035→  if (d.gas && sDays >= 0) {
+  1036→    if (!g.sealed) hurtPlayer(g, 5.5 * dt * (g.filterOk ? 0.2 : 1), "отравление газом");
+  1037→    else if (!g.filterOk) hurtPlayer(g, 0.8 * dt, "отравление газом");
+  1038→    if (g.phase === "over") return;
+  1039→  }
+  1040→
+  1041→  // болезнь
+  1042→  if (p.sick) {
+  1043→    p.hp -= 5 * dayF;
+  1044→    if (p.hp <= 0) { die(g, "болезнь"); return; }
+  1045→  }
+  1046→
+  1047→  // холод, голод, жажда
+  1048→  if (p.warm < 12) { p.hp -= 5 * dayF; g.lastHurt = "обморожение"; }
+  1049→  if (p.hunger <= 0) { p.hp -= 6 * dayF; g.lastHurt = "голод"; }
+  1050→  if (p.thirst <= 0) { p.hp -= 10 * dayF; g.lastHurt = "жажда"; }
+  1051→  if (p.hp <= 0) { die(g, g.lastHurt || "истощение"); return; }
+  1052→
+  1053→  // регенерация
+  1054→  if (p.hunger > 55 && p.thirst > 50 && p.warm > 40 && p.hp < 100)
+  1055→    p.hp = Math.min(100, p.hp + 6 * dayF);
+  1056→}
+  1057→
+  1058→// ---------- смена дня ----------
+  1059→function onNewDay(g: Game) {
+  1060→  g.day++;
+  1061→  const d = g.disaster;
+  1062→  const sDays = g.day - PREP_DAYS;
+  1063→  if (g.phase === "prep") {
+  1064→    if (d.inflation) {
+  1065→      g.priceMul = 1 + d.inflation * g.day;
+  1066→      pushMsg(g, `День ${g.day + 1}: цены в магазинах выросли до ${Math.round(g.priceMul * 100)}% от исходных!`, "warn");
+  1067→    }
+  1068→    const news = d.news[g.day];
+  1069→    if (news) pushMsg(g, `День ${g.day + 1}: ${news}`, "news");
+  1070→    else pushMsg(g, `День ${g.day + 1}. До катастрофы осталось ${PREP_DAYS - g.day} дн.`, "warn");
+  1071→    if (g.day >= PREP_DAYS) {
+  1072→      g.phase = "surv";
+  1073→      pushMsg(g, `КАТАСТРОФА: ${d.name.toUpperCase()}! Выживите ${d.surviveDays} дней.`, "bad");
+  1074→      pushMsg(g, d.threat, "warn");
+  1075→      if (d.rad) pushMsg(g, "Дозиметр: фон на улице смертельный. Не выходите без нужды!", "bad");
+  1076→      if (d.flood) pushMsg(g, "Вода уже в пути. Проверьте герметичность!", "bad");
+  1077→      const st = stockTotals(g);
+  1078→      if (st.food <= 0) pushMsg(g, "Внимание: у вас нет еды! Купите ящик провизии и поставьте его рядом с убежищем.", "warn");
+  1079→      if (st.water <= 0) pushMsg(g, "Внимание: у вас нет воды! Поставьте цистерну рядом с убежищем.", "warn");
+  1080→      if (!g.inv.pickaxe && !g.inv.jackhammer) pushMsg(g, "Совет: без кирки камень не копается — только земля и деревья.", "info");
+  1081→    }
+  1082→  } else if (g.phase === "surv") {
+  1083→    pushMsg(g, `День выживания ${sDays + 1} из ${d.surviveDays}.`, "info");
+  1084→    if (d.rad)
+  1085→      pushMsg(g, `Дозиметр: фон на улице ${(d.rad.l0 * Math.pow(d.rad.decay, sDays)).toFixed(1)} Зт (спад ${Math.round((1 - d.rad.decay) * 1000) / 10}%/день).`, "info");
+  1086→    if (d.infection && sDays > 0) {
+  1087→      const chance = g.sealed ? (g.filterOk ? 0.004 : 0.03) : d.infection;
+  1088→      if (Math.random() < chance && !g.player.sick) {
+  1089→        g.player.sick = true;
+  1090→        pushMsg(g, "Вы заболели! Нужна аптечка.", "bad");
+  1091→      }
+  1092→    }
+  1093→    if (sDays >= d.surviveDays) {
+  1094→      g.phase = "over";
+  1095→      g.win = true;
+  1096→    }
+  1097→  }
+  1098→  if (d.quakeEvery && g.phase === "surv") g.timers.quakeT = rnd(0.5, 1) * d.quakeEvery * DAY_LEN;
+  1099→  if (d.raidersEvery && g.phase === "surv") {
+  1100→    g.timers.raidNext = g.day + g.tod + rnd(0.7, 1.2) * d.raidersEvery;
+  1101→    g.timers.raidWarned = false;
+  1102→  }
+  1103→}
+  1104→
+  1105→// ---------- главный кадр ----------
+  1106→export function frameUpdate(g: Game, dtReal: number, speed: number) {
+  1107→  const p = g.player;
+  1108→  const zoom = g.cam.z;
+  1109→  g.input.wx = g.cam.x + (g.input.mx - g.input.cw / 2) / (TILE * zoom);
+  1110→  g.input.wy = g.cam.y + (g.input.my - g.input.ch / 2) / (TILE * zoom);
+  1111→
+  1112→  if (g.phase === "over") {
+  1113→    updateParticles(g, dtReal);
+  1114→    g.shake = Math.max(0, g.shake - dtReal * 2);
+  1115→    updateCam(g, dtReal);
+  1116→    return;
+  1117→  }
+  1118→
+  1119→  let dt = dtReal * speed;
+  1120→  if (g.sleep) dt = dtReal * 45;
+  1121→  const steps = Math.min(8, Math.max(1, Math.ceil(dt / 0.033)));
+  1122→  const sdt = dt / steps;
+  1123→  for (let s = 0; s < steps; s++) {
+  1124→    stepPhysics(g, sdt);
+  1125→    if ((g.phase as string) === "over") break;
+  1126→  }
+  1127→
+  1128→  spawnWeather(g, dt);
+  1129→  updateParticles(g, dt);
+  1130→  g.shake = Math.max(0, g.shake - dtReal * 1.6);
+  1131→  updateCam(g, dtReal);
+  1132→
+  1133→  g.timers.netT -= dt;
+  1134→  if (g.timers.netT <= 0 || g.dirtyPower) { powerScan(g); g.timers.netT = 1; g.dirtyPower = false; }
+  1135→  if (g.dirtySeal) { sealScan(g); g.dirtySeal = false; }
+  1136→  g.timers.waterT -= dt;
+  1137→  if (g.timers.waterT <= 0) {
+  1138→    g.timers.waterT = 0.45;
+  1139→    floodProgress(g);
+  1140→    if (g.floodStage !== "none" && g.floodStage !== "done") updateWater(g);
+  1141→  }
+  1142→
+  1143→  // сон
+  1144→  if (g.sleep) {
+  1145→    const morning = g.tod >= 0.29 && g.tod < 0.32;
+  1146→    const danger = g.enemies.some((e) => Math.hypot(e.x - p.x, e.y - p.y) < 18);
+  1147→    if (morning || danger) {
+  1148→      g.sleep = false;
+  1149→      pushMsg(g, danger ? "Вы проснулись: рядом опасность!" : "Доброе утро.", danger ? "warn" : "good");
+  1150→    }
+  1151→  }
+  1152→
+  1153→  // генераторы и печи
+  1154→  for (const [i, m] of g.meta) {
+  1155→    const id = g.tiles[i];
+  1156→    if (id === T.GENERATOR && (m.on ?? false)) {
+  1157→      if ((m.fuel ?? 0) > 0) {
+  1158→        m.fuel = (m.fuel ?? 0) - dt / DAY_LEN;
+  1159→        if ((m.fuel ?? 0) <= 0) {
+  1160→          m.fuel = 0; m.on = false;
+  1161→          g.dirtyPower = true;
+  1162→          pushMsg(g, "Генератор заглох — нет топлива!", "bad");
+  1163→        }
+  1164→      }
+  1165→    }
+  1166→    if ((id === T.STOVE || id === T.CAMPFIRE) && (m.on ?? false)) {
+  1167→      const rate = id === T.STOVE ? 2 : 1;
+  1168→      m.burn = (m.burn ?? 0) + (dt / DAY_LEN) * rate;
+  1169→      if (m.burn >= 1) {
+  1170→        if ((g.inv.wood ?? 0) > 0) { g.inv.wood = (g.inv.wood ?? 0) - 1; m.burn = 0; }
+  1171→        else {
+  1172→          m.on = false; m.burn = 0;
+  1173→          pushMsg(g, id === T.STOVE ? "Печь погасла — нет дров." : "Костёр погас — нет дров.", "warn");
+  1174→        }
+  1175→      }
+  1176→    }
+  1177→  }
+  1178→
+  1179→  updateMeteors(g, dt);
+  1180→  survivalSpawns(g, dt);
+  1181→}
+  1182→
+  1183→function updateCam(g: Game, _dt: number) {
+  1184→  const p = g.player;
+  1185→  const halfW = g.input.cw / 2 / (TILE * g.cam.z);
+  1186→  const halfH = g.input.ch / 2 / (TILE * g.cam.z);
+  1187→  const minX = Math.min(halfW - 2, g.W / 2);
+  1188→  const maxX = Math.max(g.W - halfW + 2, g.W / 2);
+  1189→  const minY = Math.min(halfH - 6, g.H / 2);
+  1190→  const maxY = Math.max(g.H - halfH + 2, g.H / 2);
+  1191→  g.cam.x = clamp(p.x, minX, maxX);
+  1192→  g.cam.y = clamp(p.y - 0.9, minY, maxY);
+  1193→}
+  1194→
+  1195→function stepPhysics(g: Game, dt: number) {
+  1196→  const p = g.player;
+  1197→  const inp = g.input;
+  1198→  g.tod += dt / DAY_LEN;
+  1199→  g.time += dt;
+  1200→  if (g.tod >= 1) { g.tod -= 1; onNewDay(g); }
+  1201→
+  1202→  // уличная температура
+  1203→  const d = g.disaster;
+  1204→  const sDays = g.day - PREP_DAYS + g.tod;
+  1205→  let tTarget = 14;
+  1206→  if (d.temp !== undefined) {
+  1207→    if (sDays >= 0) tTarget = d.temp;
+  1208→    else tTarget = 14 + (d.temp - 14) * clamp((g.day + g.tod) / PREP_DAYS, 0, 0.3);
+  1209→  }
+  1210→  g.outTemp += (tTarget - g.outTemp) * (dt / (1.2 * DAY_LEN));
+  1211→
+  1212→  // фантомная камера: свободный полёт, без физики и коллизий
+  1213→  let wx = 0, wy = 0;
+  1214→  if (inp.l) wx -= FLY_V;
+  1215→  if (inp.r) wx += FLY_V;
+  1216→  if (inp.u) wy -= FLY_V;
+  1217→  if (inp.d) wy += FLY_V;
+  1218→  if (wx !== 0 && wy !== 0) { wx *= 0.7071; wy *= 0.7071; }
+  1219→  p.x = clamp(p.x + wx * dt, 1.5, g.W - 1.5);
+  1220→  p.y = clamp(p.y + wy * dt, 2, g.H - 0.5);
+  1221→  if (wx !== 0) p.facing = Math.sign(wx);
+  1222→  p.vx = wx; p.vy = wy;
+  1223→  p.anim += Math.hypot(wx, wy) * dt * 1.4;
+  1224→  p.hurtT = Math.max(0, p.hurtT - dt);
+  1225→  p.swing = Math.max(0, p.swing - dt);
+  1226→
+  1227→  // копание
+  1228→  if (inp.mouseDown && g.sel !== "shotgun" && !ITEMS[g.sel as ItemId]?.place) {
+  1229→    startDig(g, inp.wx ?? 0, inp.wy ?? 0);
+  1230→    if (g.dig && g.dig.need < 1e8) {
+  1231→      g.dig.t += dt;
+  1232→      p.swing = 0.2;
+  1233→      if (Math.random() < dt * 6)
+  1234→        spawnParticles(g, (g.dig.idx % g.W) + 0.5, Math.floor(g.dig.idx / g.W) + 0.5, 1, "dust");
+  1235→      if (g.dig.t >= g.dig.need) {
+  1236→        breakTile(g, g.dig.idx, true);
+  1237→        g.dig = null;
+  1238→      }
+  1239→    }
+  1240→  } else g.dig = null;
+  1241→
+  1242→  // враги и пули
+  1243→  for (const e of [...g.enemies]) enemyAI(g, e, dt);
+  1244→  for (const b of [...g.bullets]) {
+  1245→    b.life -= dt;
+  1246→    b.x += b.vx * dt; b.y += b.vy * dt;
+  1247→    const id = tileAt(g, Math.floor(b.x), Math.floor(b.y));
+  1248→    if (DEFS[id].solid && id !== T.LADDER) { g.bullets.splice(g.bullets.indexOf(b), 1); continue; }
+  1249→    if (b.enemy) {
+  1250→      if (Math.hypot(b.x - p.x, b.y - (p.y - 1)) < 0.5) {
+  1251→        hurtPlayer(g, b.dmg, "перестрелка");
+  1252→        g.bullets.splice(g.bullets.indexOf(b), 1);
+  1253→        continue;
+  1254→      }
+  1255→    } else {
+  1256→      let done = false;
+  1257→      for (const e of g.enemies) {
+  1258→        if (Math.hypot(b.x - e.x, b.y - (e.y - 0.8)) < 0.6) {
+  1259→          e.hp -= b.dmg;
+  1260→          spawnParticles(g, e.x, e.y - 0.8, 4, "blood");
+  1261→          if (e.hp <= 0) killEnemy(g, e);
+  1262→          g.bullets.splice(g.bullets.indexOf(b), 1);
+  1263→          done = true;
+  1264→          break;
+  1265→        }
+  1266→      }
+  1267→      if (done) continue;
+  1268→    }
+  1269→    if (b.life <= 0) g.bullets.splice(g.bullets.indexOf(b), 1);
+  1270→  }
+  1271→
+  1272→  needsUpdate(g, dt);
+  1273→  if (g.phase === "over") return;
+  1274→
+  1275→  // толчки
+  1276→  if (d.quakeEvery && g.phase === "surv") {
+  1277→    g.timers.quakeT -= dt;
+  1278→    if (g.timers.quakeT <= 0) {
+  1279→      doQuake(g);
+  1280→      g.timers.quakeT = d.quakeEvery * DAY_LEN * rnd(0.8, 1.2);
+  1281→    }
+  1282→  }
+  1283→
+  1284→  // отряды мародёров
+  1285→  if (d.raidersEvery && g.phase === "surv") {
+  1286→    if (!g.timers.raidWarned && g.timers.raidNext > 0 && g.day + g.tod > g.timers.raidNext - 0.03) {
+  1287→      g.timers.raidWarned = true;
+  1288→      if (g.inv.radio) pushMsg(g, "Радио: замечен вооружённый отряд! Они идут к вам.", "radio");
+  1289→      else pushMsg(g, "Вы слышите голоса и лязг оружия…", "bad");
+  1290→    }
+  1291→    if (g.timers.raidWarned && g.timers.raidNext > 0 && g.day + g.tod >= g.timers.raidNext) {
+  1292→      spawnSquad(g);
+  1293→      g.timers.raidNext = 0;
+  1294→    }
+  1295→  }
+  1296→}
+  1297→
+  1298→function survivalSpawns(g: Game, dt: number) {
+  1299→  const d = g.disaster;
+  1300→  if (g.phase !== "surv") return;
+  1301→  const night = g.tod > 0.83 || g.tod < 0.22;
+  1302→  if (d.zombies) {
+  1303→    g.timers.zombT -= dt;
+  1304→    const cap = Math.min(14, d.zombies + Math.floor((g.day - PREP_DAYS) * 0.8));
+  1305→    const active = g.enemies.filter((e) => e.kind === "zombie" || e.kind === "robot").length;
+  1306→    if (g.timers.zombT <= 0 && active < cap) {
+  1307→      g.timers.zombT = night ? rnd(6, 12) : rnd(25, 40);
+  1308→      spawnEnemy(g, d.robots ? "robot" : "zombie");
+  1309→      if (d.robots && g.inv.radio && Math.random() < 0.4)
+  1310→        pushMsg(g, "Радио: двигатели… патруль машин рядом!", "radio");
+  1311→    }
+  1312→  }
+  1313→}
+  1314→
+  1315→function spawnSquad(g: Game) {
+  1316→  const d = g.disaster;
+  1317→  if (!d.raidersEvery) return;
+  1318→  const size = Math.min(6, 3 + Math.floor((g.day - PREP_DAYS) * 0.3));
+  1319→  const side = Math.random() < 0.5 ? irnd(3, 12) : irnd(g.W - 13, g.W - 4);
+  1320→  for (let k = 0; k < size; k++)
+  1321→    spawnEnemy(g, "raider", clamp(side + irnd(-3, 3), 2, g.W - 3));
+  1322→  pushMsg(g, "Отряд мародёров приближается!", "bad");
+  1323→}
+  1324→
+  1325→// отладочная установка тайла (используется тестами и дев-хуком)
+  1326→export function placeDev(g: Game, x: number, y: number, id: number): void {
+  1327→  if (x < 0 || y < 0 || x >= g.W || y >= g.H) return;
+  1328→  const i = idxOf(x, y);
+  1329→  g.tiles[i] = id;
+  1330→  g.hpArr[i] = DEFS[id].hp;
+  1331→  if (id === T.AIR) { g.meta.delete(i); g.water[i] = 0; }
+  1332→  const m: DeviceMeta = {};
+  1333→  if (id === T.WATERTANK) m.water = 45;
+  1334→  if (id === T.FOODCRATE) m.food = 25;
+  1335→  if (id === T.GENERATOR) { m.fuel = 10; m.on = true; }
+  1336→  if (id === T.STOVE || id === T.CAMPFIRE) m.on = true;
+  1337→  if ((id === T.DOOR || id === T.STEELDOOR) && y > 0) {
+  1338→    m.open = false; m.top = idxOf(x, y - 1);
+  1339→    g.tiles[m.top] = id;
+  1340→    g.hpArr[m.top] = DEFS[id].hp;
+  1341→    g.meta.set(m.top, { pair: i });
+  1342→  }
+  1343→  if (id === T.HATCH) m.open = false;
+  1344→  if (DEFS[id].device) g.meta.set(i, m);
+  1345→  recomputeColumn(g, x);
+  1346→  g.dirtySeal = true; g.dirtyPower = true;
+  1347→}
+  1348→
+  1349→// ---------- данные для HUD ----------
+  1350→export function stockTotals(g: Game): { food: number; water: number } {
+  1351→  let food = 0, water = 0;
+  1352→  for (const [i] of g.meta) {
+  1353→    if (g.tiles[i] === T.FOODCRATE) food += g.meta.get(i)?.food ?? 0;
+  1354→    if (g.tiles[i] === T.WATERTANK) water += g.meta.get(i)?.water ?? 0;
+  1355→  }
+  1356→  return { food, water };
+  1357→}
+  1358→
