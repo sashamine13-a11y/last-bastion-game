@@ -6,12 +6,19 @@ import {
   priceOf, shootOnce, startDig, stockTotals,
 } from "@/lib/game/engine";
 import { T, TILE } from "@/lib/game/data";
-import type { Game } from "@/lib/game/engine";
+import type { BuildMode, Game } from "@/lib/game/engine";
 import { CAT_LABEL, DIFF_LABEL, DISASTERS as DISASTERS_ARR, fmtMoney, ITEMS, PREP_DAYS, specLine } from "@/lib/game/data";
 import type { ItemId } from "@/lib/game/data";
 import { draw } from "@/lib/game/render";
 
 type Screen = "menu" | "brief" | "game";
+
+export const MODES: { id: BuildMode; label: string; key: string; hint: string }[] = [
+  { id: "build", label: "СТРОЙ", key: "Z", hint: "ставить блоки и приборы" },
+  { id: "dig", label: "КОП", key: "X", hint: "копать инструментом" },
+  { id: "wire", label: "ЭЛ", key: "C", hint: "тянуть электрокабель протяжкой" },
+  { id: "pipe", label: "ТРУБ", key: "V", hint: "тянуть воздуховод протяжкой" },
+];
 
 const isTouchDevice = () =>
   typeof window !== "undefined" &&
@@ -21,7 +28,7 @@ const isTouchDevice = () =>
 const HOT_ORDER: ItemId[] = [
   "pickaxe", "axe", "jackhammer", "shotgun",
   "dirt", "stone", "planks", "brick", "concrete", "steel", "lead", "glass",
-  "ladder", "wire", "lamp", "heater", "door", "steeldoor", "hatch",
+  "ladder", "wire", "pipe", "lamp", "heater", "door", "steeldoor", "hatch",
   "filter", "generator", "solar", "watertank", "foodcrate", "bed", "radio", "campfire", "stove",
 ];
 
@@ -37,7 +44,7 @@ export default function Game() {
   const [speed, setSpeed] = useState(1);
   const [briefMoney, setBriefMoney] = useState(0);
   const [hudMin, setHudMin] = useState(false);
-  const [digMode, setDigMode] = useState(false);
+  const [mode, setMode] = useState<BuildMode>("build");
   const [touchMode] = useState(isTouchDevice);
 
   const gameRef = useRef<Game | null>(null);
@@ -49,12 +56,12 @@ export default function Game() {
   const pausedRef = useRef(false);
   const speedRef = useRef(1);
   const shopRef = useRef(false);
-  const digModeRef = useRef(false);
+  const modeRef = useRef<BuildMode>("build");
 
   pausedRef.current = paused;
   speedRef.current = speed;
   shopRef.current = shopOpen || helpOpen;
-  digModeRef.current = digMode;
+  modeRef.current = mode;
 
   const bump = useCallback(() => setBump((b) => (b + 1) % 1000000), []);
 
@@ -109,7 +116,7 @@ export default function Game() {
     const loop = (now: number) => {
       const g = gameRef.current;
       if (!g) return;
-      g.input.digMode = digModeRef.current;
+      g.mode = modeRef.current;
       (window as unknown as Record<string, unknown>).__g = g;
       (window as unknown as Record<string, unknown>).__dev = { placeDev, tileAt: (x: number, y: number) => g.tiles[y * g.W + x], T, DISASTERS: DISASTERS_ARR, placeAt, canPlaceAt, startDig };
       const dt = Math.min(80, now - (lastRef.current || now));
@@ -135,13 +142,14 @@ export default function Game() {
       const gg = gameRef.current;
       if (!gg) return;
       e.preventDefault();
-      gg.cam.z = clamp(gg.cam.z * (e.deltaY < 0 ? 1.12 : 0.9), 0.45, 1.9);
+      gg.cam.z = clamp(gg.cam.z * (e.deltaY < 0 ? 1.12 : 0.9), 0.55, 2.6);
     };
     canvas.addEventListener("wheel", wheelH, { passive: false });
 
-    // сенсорное управление: жесты вместо джойстика.
-    // один палец — панорама камеры (или копание в режиме КОП), два пальца — щипок-зум,
-    // короткий тап без движения — поставить блок / выстрел
+    // сенсорное управление: жесты.
+    // СТРОЙ: один палец — перенос игрока, короткий тап — поставить блок;
+    // КОП/ЭЛ/ТРУБ: удержание пальца — копать / тянуть кабель / тянуть трубу;
+    // два пальца — щипок-зум
     const touchToWorld = (t: Touch) => {
       const gg = gameRef.current;
       if (!gg) return;
@@ -167,7 +175,7 @@ export default function Game() {
       const t = e.changedTouches[0];
       if (!t) return;
       touchToWorld(t);
-      if (digModeRef.current) {
+      if (modeRef.current !== "build") {
         if (gg.sel === "shotgun") shootOnce(gg);
         gg.input.mouseDown = true;
       } else {
@@ -183,12 +191,12 @@ export default function Game() {
       if (pinch && e.touches.length >= 2) {
         const a = e.touches[0], b = e.touches[1];
         const d = Math.hypot(a.clientX - b.clientX, a.clientY - b.clientY);
-        if (pinch.d0 > 4) gg.cam.z = clamp(pinch.z0 * (d / pinch.d0), 0.45, 1.9);
+        if (pinch.d0 > 4) gg.cam.z = clamp(pinch.z0 * (d / pinch.d0), 0.55, 2.6);
         return;
       }
       const t = e.touches[0];
       if (!t) return;
-      if (digModeRef.current) {
+      if (modeRef.current !== "build") {
         if (gg.input.mouseDown) touchToWorld(t);
         return;
       }
@@ -207,14 +215,18 @@ export default function Game() {
         gg.input.mouseDown = false;
         const p0 = pan;
         pan = null;
-        if (!digModeRef.current && p0 && !p0.moved && performance.now() - p0.t0 < 350) {
+        if (p0 && !p0.moved && performance.now() - p0.t0 < 350) {
           const t = e.changedTouches[0];
           if (t) touchToWorld(t);
-          if (gg.sel === "shotgun") shootOnce(gg);
-          else if (gg.sel !== "hand" && ITEMS[gg.sel as ItemId]?.place) placeAt(gg, gg.input.wx ?? 0, gg.input.wy ?? 0);
+          const m = modeRef.current;
+          if (gg.sel === "shotgun" && m === "build") shootOnce(gg);
+          else if (m === "wire" || m === "pipe")
+            placeAt(gg, gg.input.wx ?? 0, gg.input.wy ?? 0, m === "pipe" ? "pipe" : "wire");
+          else if (m === "build" && gg.sel !== "hand" && ITEMS[gg.sel as ItemId]?.place)
+            placeAt(gg, gg.input.wx ?? 0, gg.input.wy ?? 0);
           bump();
         }
-      } else if (!digModeRef.current) {
+      } else if (modeRef.current === "build") {
         const t = e.touches[0];
         if (t) {
           touchToWorld(t);
@@ -259,6 +271,10 @@ export default function Game() {
         case "KeyE": interact(g); bump(); break;
         case "KeyB": setShopOpen((v) => !v); break;
         case "KeyH": setHelpOpen((v) => !v); break;
+        case "KeyZ": setMode("build"); break;
+        case "KeyX": setMode("dig"); break;
+        case "KeyC": setMode("wire"); break;
+        case "KeyV": setMode("pipe"); break;
         case "Escape":
           if (shopOpen) setShopOpen(false);
           else if (helpOpen) setHelpOpen(false);
@@ -305,8 +321,11 @@ export default function Game() {
     mousePos(e);
     if (e.button === 2) { interact(g); bump(); return; }
     g.input.mouseDown = true;
-    if (g.sel === "shotgun") shootOnce(g);
-    else if (g.sel !== "hand" && ITEMS[g.sel as ItemId]?.place) placeAt(g, g.input.wx ?? 0, g.input.wy ?? 0);
+    if (g.mode === "build") {
+      if (g.sel === "shotgun") shootOnce(g);
+      else if (g.sel !== "hand" && ITEMS[g.sel as ItemId]?.place) placeAt(g, g.input.wx ?? 0, g.input.wy ?? 0);
+    }
+    // в режимах КОП/ЭЛ/ТРУБ протяжку делает движок, пока кнопка удерживается
     bump();
   };
   const onCanvasUp = () => {
@@ -328,18 +347,19 @@ export default function Game() {
             и запираетесь — или не запираетесь.
           </p>
           <div className="rules">
-            <div className="rule"><span className="rule-ico">I</span><span><b>Вид сбоку</b>: мир из блоков 1×1 м. Копайте котлован лопатой и киркой, ставьте стены, крышу и вход вручную — клетка за клеткой.</span></div>
+            <div className="rule"><span className="rule-ico">I</span><span><b>Вид сбоку</b>: мир из блоков 1×1 м. Ходите, копайте котлован, ставьте стены, крышу и вход вручную — клетка за клеткой.</span></div>
             <div className="rule"><span className="rule-ico">II</span><span><b>12 катастроф</b>: ядерная война, потоп, зомби, мародёры, метеоры, эпидемия, мороз и другие. Каждая — свои правила выживания.</span></div>
             <div className="rule"><span className="rule-ico">III</span><span><b>Реальные цены в ₽</b>: от кирпича за 1 200 до бункерного люка за 180 000. Капитал случайный — от 900 тысяч до 2,6 млн.</span></div>
-            <div className="rule"><span className="rule-ico">IV</span><span><b>Проводка вручную</b>: кабель от генератора тянется по клеткам к лампам, фильтру и обогревателю. Нет контакта — нет света.</span></div>
-            <div className="rule"><span className="rule-ico">V</span><span><b>Крышу можно не делать</b>. Радиация, газ, вода и гости найдут щель. Герметичность решает.</span></div>
-            <div className="rule"><span className="rule-ico">VI</span><span><b>Физика стройки</b>: у материалов реальный вес и предел прочности. Кубометры бетона проломят ствол дерева, слабую опору и подвес из досок. Сломаете стену — рухнет всё, что висело на ней.</span></div>
-            <div className="rule"><span className="rule-ico">VII</span><span><b>Настоящие размеры</b>: кабель, лампа, аптечка и радио крепятся к стенам и потолку — они не занимают целый кубометр комнаты.</span></div>
+            <div className="rule"><span className="rule-ico">IV</span><span><b>Режимы стройки</b>: СТРОЙ — блоки, КОП — копать, ЭЛ — протяжка кабеля, ТРУБ — воздуховод вентиляции. Фильтр без трубы до открытого неба — просто ящик.</span></div>
+            <div className="rule"><span className="rule-ico">V</span><span><b>Крышу можно не делать</b>. Радиация, газ, вода и гости найдут щель. Вода при потопе приходит сверху — везде, где открыто небу.</span></div>
+            <div className="rule"><span className="rule-ico">VI</span><span><b>Физика стройки</b>: у материалов реальный вес и предел прочности. Кубометры бетона проломят ствол дерева и насыпную землю. Перегруженный блок трескается заранее. Сломаете опору — рухнет всё, что висело на ней.</span></div>
+            <div className="rule"><span className="rule-ico">VII</span><span><b>Настоящие размеры</b>: кабель, воздуховод, лампа, аптечка и радио — тонкий крепёж на стенах и потолке, они не занимают целый кубометр.</span></div>
           </div>
           <div className="controls-hint">
-            <span>Фантомная камера: A/D/W/S — полёт</span><span>ЛКМ — копать/ставить/стрелять</span>
-            <span>E — двери и устройства</span><span>B — магазин</span><span>1–9 — быстрый выбор</span>
-            <span>Колесо — зум</span><span>H — помощь</span><span>На телефоне: жест пальцем — полёт, щипок — зум, КОП — копание</span>
+            <span>A/D — ходьба, W/пробел — прыжок, S — вниз</span><span>ЛКМ — действие курсором</span>
+            <span>E — двери и устройства под курсором</span><span>Z/X/C/V — режимы стройки</span>
+            <span>B — магазин</span><span>1–9 — быстрый выбор</span><span>Колесо — зум</span><span>H — помощь</span>
+            <span>На телефоне: палец — перенос игрока, тап — поставить, КОП/ЭЛ/ТРУБ — удержание, щипок — зум</span>
           </div>
           <button className="btn btn-primary btn-big" onClick={newRound}>НОВАЯ ИГРА</button>
         </div>
@@ -495,16 +515,35 @@ export default function Game() {
         {canSleep(g) && !g.sleep && <button className="btn btn-small btn-sleep" onClick={() => { interact(g); bump(); }}>Спать</button>}
       </div>
 
+      {/* режимы стройки */}
+      <div className="mode-row">
+        {MODES.map((m) => (
+          <button
+            key={m.id}
+            className={`mbtn ${mode === m.id ? "mbtn-on" : ""} mbtn-${m.id}`}
+            onClick={() => { setMode(m.id); bump(); }}
+            title={`${m.hint} (${m.key})`}
+          >
+            <span className="mbtn-key">{m.key}</span>{m.label}
+          </button>
+        ))}
+      </div>
+
       {/* сенсорное управление */}
       {touchMode && !paused && !over && (
         <div className="touch-btns">
           <button className="tbtn" onClick={() => { interact(g); bump(); }}>E</button>
           <button className="tbtn" onClick={() => setShopOpen((v) => !v)}>B</button>
-          <button
-            className={`tbtn tbtn-dig ${digMode ? "tbtn-on" : ""}`}
-            onClick={() => setDigMode((v) => !v)}
-            title="Режим копания: удерживайте палец на мире, чтобы копать"
-          >КОП</button>
+          <div className="mode-grid">
+            {MODES.map((m) => (
+              <button
+                key={m.id}
+                className={`tbtn tbtn-mode ${mode === m.id ? "tbtn-on" : ""}`}
+                onClick={() => { setMode(m.id); bump(); }}
+                title={m.hint}
+              >{m.label}</button>
+            ))}
+          </div>
         </div>
       )}
 
@@ -555,33 +594,38 @@ export default function Game() {
           <div className="modal help" onClick={(e) => e.stopPropagation()}>
             <h2>Как играть</h2>
             <div className="help-grid">
-              <div><b>Управление</b><br />Вы — фантомная камера: A/D — влево/вправо, W — вверх, S — вниз.<br />
-                ЛКМ — копать инструментом / ставить блок / стрелять<br />
-                ПКМ или E — двери, генератор (заправка), печь, кровать<br />
+              <div><b>Управление</b><br />Вы — строитель на стройплощадке: A/D — ходьба, W/пробел — прыжок, S — вниз/вниз по лестнице.<br />
+                ЛКМ — действие курсором: копать / ставить блок / стрелять<br />
+                ПКМ или E — двери, генератор (заправка), печь, кровать ПОД КУРСОРОМ<br />
+                Z/X/C/V — режимы СТРОЙ / КОП / ЭЛ (кабель) / ТРУБ (воздуховод)<br />
                 B — магазин, 1–9 — быстрый слот, колесо — зум, Esc — пауза<br />
-                На сенсорном экране: ведите пальцем — полёт камеры, щипок двумя пальцами — зум,<br />
-                КОП — режим копания (удерживайте палец на мире, чтобы копать), короткий тап — поставить блок, E/B — устройства и магазин</div>
+                На сенсорном экране: ведите пальцем — перенос игрока, щипок — зум,<br />
+                короткий тап — поставить блок, режимы КОП/ЭЛ/ТРУБ — удержание пальца</div>
               <div><b>Стройка</b><br />
                 Копайте котлован (лопата — земля, кирка — камень). Стены, крыша, вход — вручную.<br />
                 Дверь ставится на 2 м высоты, открывается на E. Люк — полная герметичность.<br />
                 Камень из выработанной породы — бесплатный стройматериал.<br />
-                Фантом внутри сплошной породы беззащитен — живите в выкопанном воздухе.</div>
+                Внутри сплошной породы вы не задохнётесь, но и живёте в выкопанном воздухе.</div>
               <div><b>Нагрузка и размеры</b><br />
                 У материалов реальный вес: бетон — 2,4 т/блок, сталь — 7,85 т, свинец — 11,3 т.<br />
-                Дерево и стекло несут мало: кубометр бетона проломит ствол дерева или дощатую опору — блок упадёт ниже.<br />
+                Дерево и стекло несут мало; насыпная земля — всего 3,5 т: серьёзную кладку на неё не ставят.<br />
                 Перекрытие держит пролёт: доски — до 3 м, кирпич — 2 м, бетон — 4 м, сталь — 5 м.<br />
+                Подвес к потолку проверяет прочность потолка: бетон на дощатом навесе его продавит.<br />
+                Перегруженный блок (свыше 55% предела) покрывается рыжими трещинами — усильте опору.<br />
                 Сломайте опору — всё, что висело в воздухе, рухнет (материалы теряются).<br />
-                Земля сыпучая: её нельзя ставить в воздухе, только под опорой или под потолок.<br />
-                Кабель, лампа, аптечка и радио крепятся к стенам/потолку и не занимают целый кубометр.<br />
-                Сломаете стену рядом с лампой — она сорвётся и разобьётся.</div>
-              <div><b>Электрика</b><br />
-                Генератор или панель → кабель по клеткам → лампа/обогреватель/фильтр.<br />
+                Кабель, воздуховод, лампа, аптечка и радио — тонкий крепёж, кубометр не занимают.</div>
+              <div><b>Электрика и вентиляция</b><br />
+                Режим ЭЛ: кабель тянется протяжкой — зажмите ЛКМ и ведите. Питание: генератор/панель → кабель → лампа/обогреватель/фильтр.<br />
+                Режим ТРУБ: воздуховод от фильтра до ОТКРЫТОГО НЕБА (воздухозаборник). Труба проходит сквозь стены (сверление).<br />
+                Фильтр без воздуховода не очистит воздух — герметичной комнаты мало.<br />
                 Панель днём и на открытом небе; генератору нужно топливо (заправка — E).<br />
                 Без питания фильтр и обогреватель — ящики.</div>
               <div><b>Выживание</b><br />
                 Еда и вода тратятся автоматически, если рядом (7 м) ящик/цистерна.<br />
-                Герметичная комната + фильтр = чистый воздух при радиации, газе и заразе.<br />
-                Глубина греет и защищает: 20 м породы почти полная защита.<br />
+                Под водой запас воздуха ~9 секунд — следите за шкалой «Воздух».<br />
+                Падение с высоты травмирует: ставьте лестницы у котлованов.<br />
+                Враги реалистичны: теряют цель из виду и бродят, раненые мародёры отступают, бьют по слабым местам стен.<br />
+                Герметичная комната + фильтр с трубой = чистый воздух при радиации, газе и заразе.<br />
                 Кровать позволяет спать до утра (E рядом с ней).</div>
             </div>
             <button className="btn btn-primary" onClick={() => setHelpOpen(false)}>Понятно</button>
@@ -652,7 +696,7 @@ function hotbarItems(g: Game): string[] {
 const SLOT_LABELS: Record<string, string> = {
   hand: "Рука", pickaxe: "Кирка", axe: "Топор", jackhammer: "Отбойник", shotgun: "Дробовик",
   dirt: "Земля", stone: "Камень", planks: "Доски", brick: "Кирпич", concrete: "Бетон",
-  steel: "Сталь", lead: "Свинец", glass: "Стекло", ladder: "Лестница", wire: "Кабель",
+  steel: "Сталь", lead: "Свинец", glass: "Стекло", ladder: "Лестница", wire: "Кабель", pipe: "Воздуховод",
   door: "Дверь", steeldoor: "Ст.дверь", hatch: "Люк", lamp: "Лампа", heater: "Обогрев",
   filter: "Фильтр", generator: "Ген-р", solar: "Панель", watertank: "Цистерна",
   foodcrate: "Провизия", bed: "Кровать", radio: "Радио", campfire: "Костёр", stove: "Печь",
@@ -666,6 +710,7 @@ function deathTitle(cause: string): string {
   const map: Record<string, string> = { // cause приходит из движка
     "лучевая болезнь": "Доза оказалась смертельной",
     "утонул": "Вода добралась до вас",
+    "падение с высоты": "Земля подъехала слишком быстро",
     "отравление газом": "Облако нашло щель",
     "голод": "Запасы кончились",
     "жажда": "Капли воды не осталось",

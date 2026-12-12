@@ -3,7 +3,7 @@
 // ============================================================
 import { DEFS, T, TILE } from "./data";
 import type { Game } from "./engine";
-import { clamp, daylight, isSolid, doorOpen, loadProbe, mountDevOf, mountHasWireOf } from "./engine";
+import { clamp, daylight, isSolid, doorOpen, loadProbe, mountDevOf, mountHasWireOf, mountHasPipeOf, REACH, stressOf } from "./engine";
 
 const POWER_TILES = new Set<number>([T.WIRE, T.GENERATOR, T.SOLAR, T.LAMP, T.HEATER, T.FILTER]);
 
@@ -429,7 +429,45 @@ function drawWires(ctx: CanvasRenderingContext2D, g: Game, x0: number, y0: numbe
     }
 }
 
+// ---------- воздуховоды ----------
+function drawPipes(ctx: CanvasRenderingContext2D, g: Game, x0: number, y0: number, x1: number, y1: number) {
+  ctx.lineWidth = 3.5;
+  ctx.lineCap = "round";
+  for (let y = y0; y <= y1; y++)
+    for (let x = x0; x <= x1; x++) {
+      const i = y * g.W + x;
+      if (!mountHasPipeOf(g.mount[i]) && g.tiles[i] !== T.PIPE) continue;
+      const cx = x * TILE + TILE / 2, cy = y * TILE + TILE / 2;
+      const conns: [number, number][] = [];
+      const check = (nx: number, ny: number) => {
+        if (nx < 0 || ny < 0 || nx >= g.W || ny >= g.H) return;
+        const ni = ny * g.W + nx;
+        if (mountHasPipeOf(g.mount[ni]) || g.tiles[ni] === T.FILTER) conns.push([nx * TILE + TILE / 2, ny * TILE + TILE / 2]);
+      };
+      check(x - 1, y); check(x + 1, y); check(x, y - 1); check(x, y + 1);
+      ctx.strokeStyle = "#9fb6c9";
+      ctx.shadowColor = "rgba(120,170,210,0.5)";
+      ctx.shadowBlur = 3;
+      if (conns.length === 0) {
+        // открытый конец — воздухозаборник: рисуем раструб
+        ctx.fillStyle = "#7fa4bd";
+        ctx.beginPath(); ctx.arc(cx, cy, 3.4, 0, Math.PI * 2); ctx.fill();
+        ctx.fillStyle = "#39566b";
+        ctx.beginPath(); ctx.arc(cx, cy, 1.8, 0, Math.PI * 2); ctx.fill();
+      }
+      for (const [tx, ty] of conns) {
+        ctx.beginPath(); ctx.moveTo(cx, cy); ctx.lineTo(tx, ty); ctx.stroke();
+      }
+      // стык-фланец
+      ctx.fillStyle = "#b9ccd9";
+      ctx.beginPath(); ctx.arc(cx, cy, 2.4, 0, Math.PI * 2); ctx.fill();
+      ctx.shadowBlur = 0;
+    }
+}
+
 // ---------- человекоподобные ----------
+// масштаб фигуры под базовый размер клетки (пиксельные константы написаны под 26 px)
+const HSCALE = TILE / 26;
 function drawHuman(
   ctx: CanvasRenderingContext2D, wx: number, wy: number, anim: number, facing: number,
   skin: string, shirt: string, pants: string, hurt: boolean, extra?: (c: CanvasRenderingContext2D) => void,
@@ -438,6 +476,7 @@ function drawHuman(
   const legSw = Math.sin(anim) * 3;
   ctx.save();
   ctx.translate(px, py);
+  ctx.scale(HSCALE, HSCALE);
   if (hurt) ctx.filter = "brightness(1.6)";
   // ноги
   ctx.fillStyle = pants;
@@ -587,9 +626,12 @@ export function draw(ctx: CanvasRenderingContext2D, g: Game, time: number) {
       }
       // трещины
       const maxHp = DEFS[id].hp;
-      if (maxHp > 1 && g.hpArr[i] < maxHp) {
-        const dmg = 1 - g.hpArr[i] / maxHp;
-        ctx.strokeStyle = `rgba(10,8,6,${0.25 + dmg * 0.5})`;
+      const over = stressOf(g, i);
+      if (maxHp > 1 && g.hpArr[i] < maxHp || over > 0.55) {
+        const dmg = Math.max(1 - g.hpArr[i] / maxHp, (over - 0.55) / 0.45);
+        ctx.strokeStyle = over > 0.55
+          ? `rgba(200,60,30,${0.35 + dmg * 0.55})` // перегруз — тревожные рыжие трещины
+          : `rgba(10,8,6,${0.25 + dmg * 0.5})`;
         ctx.lineWidth = 1.2;
         const seed = (i * 2654435761) % 97;
         ctx.beginPath();
@@ -604,6 +646,7 @@ export function draw(ctx: CanvasRenderingContext2D, g: Game, time: number) {
     }
 
   drawWires(ctx, g, x0, y0, x1, y1, time);
+  drawPipes(ctx, g, x0, y0, x1, y1);
 
   // крепёж (кабель по стенам, лампы, аптечки, радио) — рисуется поверх блоков
   for (let y = y0; y <= y1; y++)
@@ -677,6 +720,7 @@ export function draw(ctx: CanvasRenderingContext2D, g: Game, time: number) {
       const px = e.x * TILE, py = e.y * TILE;
       ctx.save();
       ctx.translate(px, py);
+      ctx.scale(HSCALE, HSCALE);
       ctx.fillStyle = "#78909c";
       ctx.fillRect(-7, -20, 14, 14);
       ctx.fillStyle = "#546e7a";
@@ -695,40 +739,20 @@ export function draw(ctx: CanvasRenderingContext2D, g: Game, time: number) {
     if (e.hp < e.maxhp) {
       const px = e.x * TILE, py = e.y * TILE;
       ctx.fillStyle = "rgba(0,0,0,0.5)";
-      ctx.fillRect(px - 10, py - 36, 20, 3);
+      ctx.fillRect(px - 10, py - 36 * HSCALE, 20, 3);
       ctx.fillStyle = "#ef5350";
-      ctx.fillRect(px - 10, py - 36, 20 * (e.hp / e.maxhp), 3);
+      ctx.fillRect(px - 10, py - 36 * HSCALE, 20 * (e.hp / e.maxhp), 3);
     }
   }
 
-  // фантомная камера — вместо тела рисуем призрачный маркер в центре обзора
+  // игрок — полноценный персонаж: жилет строителя и каска
   const p = g.player;
-  {
-    const px = p.x * TILE, py = (p.y - 0.9) * TILE;
-    const pulse = 0.35 + 0.2 * Math.sin(time / 450);
-    const hurt = p.hurtT > 0;
-    ctx.save();
-    ctx.translate(px, py);
-    // внешнее кольцо
-    ctx.strokeStyle = hurt ? `rgba(239,83,80,${pulse + 0.35})` : `rgba(176,224,255,${pulse})`;
-    ctx.lineWidth = 1.6;
-    ctx.beginPath();
-    ctx.arc(0, 0, 9 + 1.5 * Math.sin(time / 450), 0, Math.PI * 2);
-    ctx.stroke();
-    // перекрестие
-    ctx.strokeStyle = hurt ? "rgba(239,83,80,0.85)" : "rgba(176,224,255,0.65)";
-    ctx.lineWidth = 1.2;
-    ctx.beginPath();
-    ctx.moveTo(-4, 0); ctx.lineTo(4, 0);
-    ctx.moveTo(0, -4); ctx.lineTo(0, 4);
-    ctx.stroke();
-    // точка
-    ctx.fillStyle = hurt ? "rgba(239,83,80,0.9)" : "rgba(176,224,255,0.9)";
-    ctx.beginPath();
-    ctx.arc(0, 0, 1.7, 0, Math.PI * 2);
-    ctx.fill();
-    ctx.restore();
-  }
+  drawHuman(ctx, p.x, p.y, p.anim, p.facing, "#e0b08a", "#e08a2e", "#4e5a66", p.hurtT > 0, (c) => {
+    // каска
+    c.fillStyle = "#ffd54a";
+    c.fillRect(-5, -31.5, 10, 3.5);
+    c.fillRect(-3.5, -33, 7, 2);
+  });
 
   // частицы
   for (const pt of g.parts) {
@@ -856,8 +880,33 @@ export function draw(ctx: CanvasRenderingContext2D, g: Game, time: number) {
   const wx = g.input.wx ?? 0, wy = g.input.wy ?? 0;
   const mxp = (wx - g.cam.x) * TILE * z + cw / 2;
   const myp = (wy - g.cam.y) * TILE * z + ch / 2;
-  const inReach = Math.hypot(wx - p.x, wy - (p.y - 0.9)) < 5.2;
-  if (g.sel === "shotgun") {
+  const inReach = Math.hypot(wx - p.x, wy - (p.y - 0.9)) < REACH;
+  // радиус досягаемости — подсказка «через курсор»
+  if (g.mode !== "build" || g.sel !== "hand") {
+    ctx.strokeStyle = "rgba(255,255,255,0.10)";
+    ctx.lineWidth = 1;
+    ctx.setLineDash([4, 5]);
+    ctx.beginPath();
+    ctx.arc(p.x * TILE, (p.y - 0.9) * TILE, REACH * TILE, 0, Math.PI * 2);
+    ctx.stroke();
+    ctx.setLineDash([]);
+  }
+  if (g.mode === "wire" || g.mode === "pipe") {
+    // в режимах ЭЛ/ТРУБ — перекрестие с цветом сети
+    const c1 = g.mode === "wire" ? "#ffd54a" : "#9fb6c9";
+    ctx.strokeStyle = c1;
+    ctx.lineWidth = 1.5;
+    ctx.beginPath();
+    ctx.moveTo(mxp - 7, myp); ctx.lineTo(mxp + 7, myp);
+    ctx.moveTo(mxp, myp - 7); ctx.lineTo(mxp, myp + 7);
+    ctx.stroke();
+    const okPlace = inReach && canPlaceAt(g, wx, wy, g.mode === "pipe" ? "pipe" : "wire").ok;
+    ctx.fillStyle = okPlace ? c1 : "rgba(230,90,90,0.9)";
+    const tx0 = Math.floor(wx) * TILE, ty0 = Math.floor(wy) * TILE;
+    ctx.globalAlpha = 0.35;
+    ctx.fillRect(tx0, ty0, TILE, TILE);
+    ctx.globalAlpha = 1;
+  } else if (g.sel === "shotgun") {
     ctx.strokeStyle = "#ffd54a";
     ctx.lineWidth = 1.5;
     ctx.beginPath();
@@ -866,7 +915,7 @@ export function draw(ctx: CanvasRenderingContext2D, g: Game, time: number) {
     ctx.stroke();
   } else if (g.sel !== "hand") {
     const item = g.sel;
-    const placing = (ITEMS_HAS_PLACE as Record<string, boolean>)[item];
+    const placing = !!ITEMS[item as keyof typeof ITEMS]?.place;
     const tx = Math.floor(wx) * TILE * z + cw / 2 - g.cam.x * TILE * z;
     const ty = Math.floor(wy) * TILE * z + ch / 2 - g.cam.y * TILE * z;
     if (placing) {
@@ -911,8 +960,6 @@ export function draw(ctx: CanvasRenderingContext2D, g: Game, time: number) {
 // вспомогательное для курсора
 import { ITEMS } from "./data";
 import { canPlaceAt } from "./engine";
-const ITEMS_HAS_PLACE: Record<string, boolean> = {};
-for (const k of Object.keys(ITEMS)) ITEMS_HAS_PLACE[k] = !!ITEMS[k as keyof typeof ITEMS].place;
 function canPlaceQuick(g: Game, x: number, y: number): boolean {
   return canPlaceAt(g, x + 0.5, y + 0.5).ok;
 }

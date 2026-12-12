@@ -3,7 +3,7 @@
 // 1 тайл ≈ 1 метр. Цены — в рублях, приближены к реальным.
 // ============================================================
 
-export const TILE = 26;
+export const TILE = 18; // базовый размер клетки, px (мельче сетка — точнее стройка)
 export const WORLD_W = 200;
 export const WORLD_H = 100;
 
@@ -43,6 +43,7 @@ export const T = {
   RADIO: 29,
   CAMPFIRE: 30,
   STOVE: 31,
+  PIPE: 32, // воздуховод (монтажный слой, клетки не занимает)
 } as const;
 
 export interface TileDef {
@@ -110,6 +111,7 @@ DEFS[T.MEDBOX] = t("Аптечка", { hp: 20, dig: 0.5, solid: false, transpare
 DEFS[T.RADIO] = t("Радиостанция", { hp: 25, dig: 0.6, solid: false, transparent: true, airtight: false, item: "radio", device: "radio", mass: 7, cap: 0, span: 0 });
 DEFS[T.CAMPFIRE] = t("Костёр", { hp: 10, dig: 0.4, solid: false, transparent: true, airtight: false, item: "campfire", device: "campfire", mass: 15, cap: 0, span: 0 });
 DEFS[T.STOVE] = t("Дровяная печь", { hp: 90, dig: 1.8, solid: false, transparent: true, airtight: false, item: "stove", device: "stove", mass: 250, cap: 0, span: 0 });
+DEFS[T.PIPE] = t("Воздуховод", { hp: 10, dig: 0.25, solid: false, transparent: true, airtight: false, item: "pipe", mass: 6, cap: 0, span: 0 });
 
 export const tileName = (id: number): string => DEFS[id]?.name ?? "?";
 
@@ -117,7 +119,7 @@ export const tileName = (id: number): string => DEFS[id]?.name ?? "?";
 export type ItemId =
   | "pickaxe" | "axe" | "jackhammer" | "shotgun" | "ammo"
   | "dirt" | "stone" | "planks" | "brick" | "concrete" | "steel" | "lead" | "glass"
-  | "ladder" | "wire"
+  | "ladder" | "wire" | "pipe"
   | "door" | "steeldoor" | "hatch"
   | "lamp" | "heater" | "filter" | "generator" | "solar" | "fuel"
   | "watertank" | "foodcrate" | "bed" | "medkit" | "radio"
@@ -152,7 +154,8 @@ export const ITEMS: Record<ItemId, ItemDef> = {
   lead: { id: "lead", name: "Свинцовая плита", price: 14000, place: T.LEAD, cat: "mat", desc: "Лучшая радиационная защита. Обшивка изнутри убежища." },
   glass: { id: "glass", name: "Бронестекло", price: 1500, place: T.GLASS, cat: "mat", desc: "Герметичное окно: пропускает свет, не пропускает воздух." },
   ladder: { id: "ladder", name: "Лестница (1 м)", price: 150, place: T.LADDER, cat: "mat", vol: 0.02, desc: "Чтобы выбраться из котлована и спускаться в бункер." },
-  wire: { id: "wire", name: "Кабель (1 м)", price: 120, place: T.WIRE, cat: "power", vol: 0.0003, mount: true, desc: "Тянется вручную от генератора к потребителям. Крепится к стенам и потолку, клетки не занимает." },
+  wire: { id: "wire", name: "Кабель (1 м)", price: 120, place: T.WIRE, cat: "power", vol: 0.0003, mount: true, desc: "Тянется вручную от генератора к потребителям. Крепится к стенам и потолку, клетки не занимает. Режим ЭЛ: прокладывается протяжкой." },
+  pipe: { id: "pipe", name: "Воздуховод (1 м)", price: 900, place: T.PIPE, cat: "power", vol: 0.006, mount: true, desc: "Тонкая труба вентиляции от фильтра до открытого неба. Клетку не занимает, проходит сквозь стены (сверление). Режим ТРУБ." },
   // вход
   door: { id: "door", name: "Дверь деревянная", price: 8000, place: T.DOOR, cat: "door", desc: "2 м высотой. Открывается/закрывается клавишей E. Не герметична." },
   steeldoor: { id: "steeldoor", name: "Дверь стальная", price: 45000, place: T.STEELDOOR, cat: "door", desc: "2 м, держит удары толпы. В закрытом виде — почти герметична." },
