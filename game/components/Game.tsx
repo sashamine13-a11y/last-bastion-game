@@ -2,8 +2,8 @@
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import {
-  buy, canPlaceAt, canSleep, clamp, createGame, frameUpdate, interact, placeAt, placeDev,
-  priceOf, shootOnce, startDig, stockTotals,
+  buy, canPlaceAt, canSleep, cancelRoute, clamp, confirmRoute, createGame, frameUpdate, interact, placeAt, placeDev,
+  priceOf, shootOnce, startDig, startRoute, stockTotals,
 } from "@/lib/game/engine";
 import { T, TILE } from "@/lib/game/data";
 import type { BuildMode, Game } from "@/lib/game/engine";
@@ -16,8 +16,8 @@ type Screen = "menu" | "brief" | "game";
 export const MODES: { id: BuildMode; label: string; key: string; hint: string }[] = [
   { id: "build", label: "СТРОЙ", key: "Z", hint: "ставить блоки и приборы" },
   { id: "dig", label: "КОП", key: "X", hint: "копать инструментом" },
-  { id: "wire", label: "ЭЛ", key: "C", hint: "тянуть электрокабель протяжкой" },
-  { id: "pipe", label: "ТРУБ", key: "V", hint: "тянуть воздуховод протяжкой" },
+  { id: "pipe", label: "ТРУБ", key: "V", hint: "трубоукладчик: две точки — маршрут сам, оплата 900 ₽/м, нужен инструмент из магазина" },
+  { id: "wire", label: "ЭЛ", key: "C", hint: "кабелеукладчик: две точки — маршрут сам, оплата 120 ₽/м, нужен инструмент из магазина" },
 ];
 
 const isTouchDevice = () =>
@@ -28,7 +28,7 @@ const isTouchDevice = () =>
 const HOT_ORDER: ItemId[] = [
   "pickaxe", "axe", "jackhammer", "shotgun",
   "dirt", "stone", "planks", "brick", "concrete", "steel", "lead", "glass",
-  "ladder", "wire", "pipe", "lamp", "heater", "door", "steeldoor", "hatch",
+  "ladder", "lamp", "heater", "door", "steeldoor", "hatch",
   "filter", "generator", "solar", "watertank", "foodcrate", "bed", "radio", "campfire", "stove",
 ];
 
@@ -62,6 +62,12 @@ export default function Game() {
   speedRef.current = speed;
   shopRef.current = shopOpen || helpOpen;
   modeRef.current = mode;
+
+  const setModeSafe = useCallback((m: BuildMode) => {
+    const g = gameRef.current;
+    if (g) cancelRoute(g, true);
+    setMode(m);
+  }, []);
 
   const bump = useCallback(() => setBump((b) => (b + 1) % 1000000), []);
 
@@ -175,9 +181,15 @@ export default function Game() {
       const t = e.changedTouches[0];
       if (!t) return;
       touchToWorld(t);
-      if (modeRef.current !== "build") {
+      const m = modeRef.current;
+      if (m === "dig") {
         if (gg.sel === "shotgun") shootOnce(gg);
         gg.input.mouseDown = true;
+      } else if (m === "wire" || m === "pipe") {
+        // прокладка сетей: первый тап — начало, второй — подтверждение с оплатой
+        if (gg.route) confirmRoute(gg);
+        else startRoute(gg, gg.input.wx ?? 0, gg.input.wy ?? 0);
+        gg.input.mouseDown = false;
       } else {
         pan = { id: t.identifier, sx: t.clientX, sy: t.clientY, wx: gg.player.x, wy: gg.player.y, moved: false, t0: performance.now() };
         gg.input.mouseDown = false;
@@ -196,8 +208,13 @@ export default function Game() {
       }
       const t = e.touches[0];
       if (!t) return;
-      if (modeRef.current !== "build") {
+      const m = modeRef.current;
+      if (m === "dig") {
         if (gg.input.mouseDown) touchToWorld(t);
+        return;
+      }
+      if (m === "wire" || m === "pipe") {
+        touchToWorld(t); // ведёт палец — предпросмотр маршрута следует за ним
         return;
       }
       if (!pan || t.identifier !== pan.id) return;
@@ -220,8 +237,6 @@ export default function Game() {
           if (t) touchToWorld(t);
           const m = modeRef.current;
           if (gg.sel === "shotgun" && m === "build") shootOnce(gg);
-          else if (m === "wire" || m === "pipe")
-            placeAt(gg, gg.input.wx ?? 0, gg.input.wy ?? 0, m === "pipe" ? "pipe" : "wire");
           else if (m === "build" && gg.sel !== "hand" && ITEMS[gg.sel as ItemId]?.place)
             placeAt(gg, gg.input.wx ?? 0, gg.input.wy ?? 0);
           bump();
@@ -271,13 +286,14 @@ export default function Game() {
         case "KeyE": interact(g); bump(); break;
         case "KeyB": setShopOpen((v) => !v); break;
         case "KeyH": setHelpOpen((v) => !v); break;
-        case "KeyZ": setMode("build"); break;
-        case "KeyX": setMode("dig"); break;
-        case "KeyC": setMode("wire"); break;
-        case "KeyV": setMode("pipe"); break;
+        case "KeyZ": setModeSafe("build"); break;
+        case "KeyX": setModeSafe("dig"); break;
+        case "KeyC": setModeSafe("wire"); break;
+        case "KeyV": setModeSafe("pipe"); break;
         case "Escape":
           if (shopOpen) setShopOpen(false);
           else if (helpOpen) setHelpOpen(false);
+          else if (g.route) cancelRoute(g);
           else setPaused((v) => !v);
           break;
         default:
@@ -319,13 +335,22 @@ export default function Game() {
     const g = gameRef.current;
     if (!g || screen !== "game") return;
     mousePos(e);
-    if (e.button === 2) { interact(g); bump(); return; }
+    if (e.button === 2) {
+      // в ЭЛ/ТРУБ ПКМ отменяет маршрут, иначе — взаимодействие
+      if ((g.mode === "wire" || g.mode === "pipe") && g.route) cancelRoute(g);
+      else interact(g);
+      bump();
+      return;
+    }
     g.input.mouseDown = true;
-    if (g.mode === "build") {
+    if (g.mode === "wire" || g.mode === "pipe") {
+      // прокладка сетей: первый клик — начало трассы, второй — подтверждение с оплатой
+      if (g.route) confirmRoute(g);
+      else startRoute(g, g.input.wx ?? 0, g.input.wy ?? 0);
+    } else if (g.mode === "build") {
       if (g.sel === "shotgun") shootOnce(g);
       else if (g.sel !== "hand" && ITEMS[g.sel as ItemId]?.place) placeAt(g, g.input.wx ?? 0, g.input.wy ?? 0);
     }
-    // в режимах КОП/ЭЛ/ТРУБ протяжку делает движок, пока кнопка удерживается
     bump();
   };
   const onCanvasUp = () => {
@@ -350,7 +375,7 @@ export default function Game() {
             <div className="rule"><span className="rule-ico">I</span><span><b>Вид сбоку</b>: мир из блоков 1×1 м. Ходите, копайте котлован, ставьте стены, крышу и вход вручную — клетка за клеткой.</span></div>
             <div className="rule"><span className="rule-ico">II</span><span><b>12 катастроф</b>: ядерная война, потоп, зомби, мародёры, метеоры, эпидемия, мороз и другие. Каждая — свои правила выживания.</span></div>
             <div className="rule"><span className="rule-ico">III</span><span><b>Реальные цены в ₽</b>: от кирпича за 1 200 до бункерного люка за 180 000. Капитал случайный — от 900 тысяч до 2,6 млн.</span></div>
-            <div className="rule"><span className="rule-ico">IV</span><span><b>Режимы стройки</b>: СТРОЙ — блоки, КОП — копать, ЭЛ — протяжка кабеля, ТРУБ — воздуховод вентиляции. Фильтр без трубы до открытого неба — просто ящик.</span></div>
+            <div className="rule"><span className="rule-ico">IV</span><span><b>Режимы стройки</b>: СТРОЙ — блоки, КОП — копать, ЭЛ и ТРУБ — прокладка кабеля и труб инструментом: две точки, маршрут по стенам игра строит сама, оплата за метры после подтверждения.</span></div>
             <div className="rule"><span className="rule-ico">V</span><span><b>Крышу можно не делать</b>. Радиация, газ, вода и гости найдут щель. Вода при потопе приходит сверху — везде, где открыто небу.</span></div>
             <div className="rule"><span className="rule-ico">VI</span><span><b>Физика стройки</b>: у материалов реальный вес и предел прочности. Кубометры бетона проломят ствол дерева и насыпную землю. Перегруженный блок трескается заранее. Сломаете опору — рухнет всё, что висело на ней.</span></div>
             <div className="rule"><span className="rule-ico">VII</span><span><b>Настоящие размеры</b>: кабель, воздуховод, лампа, аптечка и радио — тонкий крепёж на стенах и потолке, они не занимают целый кубометр.</span></div>
@@ -521,7 +546,7 @@ export default function Game() {
           <button
             key={m.id}
             className={`mbtn ${mode === m.id ? "mbtn-on" : ""} mbtn-${m.id}`}
-            onClick={() => { setMode(m.id); bump(); }}
+            onClick={() => { setModeSafe(m.id); bump(); }}
             title={`${m.hint} (${m.key})`}
           >
             <span className="mbtn-key">{m.key}</span>{m.label}
@@ -539,7 +564,7 @@ export default function Game() {
               <button
                 key={m.id}
                 className={`tbtn tbtn-mode ${mode === m.id ? "tbtn-on" : ""}`}
-                onClick={() => { setMode(m.id); bump(); }}
+                onClick={() => { setModeSafe(m.id); bump(); }}
                 title={m.hint}
               >{m.label}</button>
             ))}
@@ -615,11 +640,13 @@ export default function Game() {
                 Сломайте опору — всё, что висело в воздухе, рухнет (материалы теряются).<br />
                 Кабель, воздуховод, лампа, аптечка и радио — тонкий крепёж, кубометр не занимают.</div>
               <div><b>Электрика и вентиляция</b><br />
-                Режим ЭЛ: кабель тянется протяжкой — зажмите ЛКМ и ведите. Питание: генератор/панель → кабель → лампа/обогреватель/фильтр.<br />
-                Режим ТРУБ: воздуховод от фильтра до ОТКРЫТОГО НЕБА (воздухозаборник). Труба проходит сквозь стены (сверление).<br />
-                Фильтр без воздуховода не очистит воздух — герметичной комнаты мало.<br />
-                Панель днём и на открытом небе; генератору нужно топливо (заправка — E).<br />
-                Без питания фильтр и обогреватель — ящики.</div>
+                Купите КАБЕЛЕУКЛАДЧИК (18 000 ₽) или ТРУБОУКЛАДЧИК (26 000 ₽) — они открывают режимы ЭЛ и ТРУБ.<br />
+                Режим ЭЛ: первый клик — начало линии, второй — конец. Кабель сам ляжет по стенам и потолку. Оплата 120 ₽/м после подтверждения.<br />
+                Режим ТРУБ: так же, 900 ₽/м. Труба проходит сквозь стены (сверление дороже) и должна выйти на ОТКРЫТОЕ НЕБО.<br />
+                Если денег не хватает, линия обрывается на том месте, где они закончились — там загорится отметка. Достроите позже.
+                Демонтаж киркой/лопатой возвращает деньги за метры.<br />
+                Фильтр без воздуховода не очистит воздух; без питания фильтр и обогреватель — ящики.<br />
+                Панель днём и на открытом небе; генератору нужно топливо (заправка — E).</div>
               <div><b>Выживание</b><br />
                 Еда и вода тратятся автоматически, если рядом (7 м) ящик/цистерна.<br />
                 Под водой запас воздуха ~9 секунд — следите за шкалой «Воздух».<br />

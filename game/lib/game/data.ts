@@ -120,6 +120,7 @@ export type ItemId =
   | "pickaxe" | "axe" | "jackhammer" | "shotgun" | "ammo"
   | "dirt" | "stone" | "planks" | "brick" | "concrete" | "steel" | "lead" | "glass"
   | "ladder" | "wire" | "pipe"
+  | "cabletool" | "pipetool"
   | "door" | "steeldoor" | "hatch"
   | "lamp" | "heater" | "filter" | "generator" | "solar" | "fuel"
   | "watertank" | "foodcrate" | "bed" | "medkit" | "radio"
@@ -154,8 +155,11 @@ export const ITEMS: Record<ItemId, ItemDef> = {
   lead: { id: "lead", name: "Свинцовая плита", price: 14000, place: T.LEAD, cat: "mat", desc: "Лучшая радиационная защита. Обшивка изнутри убежища." },
   glass: { id: "glass", name: "Бронестекло", price: 1500, place: T.GLASS, cat: "mat", desc: "Герметичное окно: пропускает свет, не пропускает воздух." },
   ladder: { id: "ladder", name: "Лестница (1 м)", price: 150, place: T.LADDER, cat: "mat", vol: 0.02, desc: "Чтобы выбраться из котлована и спускаться в бункер." },
-  wire: { id: "wire", name: "Кабель (1 м)", price: 120, place: T.WIRE, cat: "power", vol: 0.0003, mount: true, desc: "Тянется вручную от генератора к потребителям. Крепится к стенам и потолку, клетки не занимает. Режим ЭЛ: прокладывается протяжкой." },
-  pipe: { id: "pipe", name: "Воздуховод (1 м)", price: 900, place: T.PIPE, cat: "power", vol: 0.006, mount: true, desc: "Тонкая труба вентиляции от фильтра до открытого неба. Клетку не занимает, проходит сквозь стены (сверление). Режим ТРУБ." },
+  wire: { id: "wire", name: "Кабель (1 м)", price: 0, place: T.WIRE, cat: "power", vol: 0.0003, mount: true, desc: "Прокладывается кабелеукладчиком (режим ЭЛ) с оплатой за метры. Демонтаж возвращает деньги." },
+  pipe: { id: "pipe", name: "Воздуховод (1 м)", price: 0, place: T.PIPE, cat: "power", vol: 0.006, mount: true, desc: "Прокладывается трубоукладчиком (режим ТРУБ) с оплатой за метры. Проходит сквозь стены." },
+  // инструменты прокладки сетей
+  cabletool: { id: "cabletool", name: "Кабелеукладчик", price: 18000, cat: "tool", desc: "Режим ЭЛ: укажите две точки — кабель сам ляжет по стенам и потолку. Оплата 120 ₽/м после подтверждения; если денег не хватит, линия оборвётся на этом месте." },
+  pipetool: { id: "pipetool", name: "Трубоукладчик", price: 26000, cat: "tool", desc: "Режим ТРУБ: маршрут труб от фильтра до открытого неба, оплата 900 ₽/м. Проходит сквозь стены (сверление дороже)." },
   // вход
   door: { id: "door", name: "Дверь деревянная", price: 8000, place: T.DOOR, cat: "door", desc: "2 м высотой. Открывается/закрывается клавишей E. Не герметична." },
   steeldoor: { id: "steeldoor", name: "Дверь стальная", price: 45000, place: T.STEELDOOR, cat: "door", desc: "2 м, держит удары толпы. В закрытом виде — почти герметична." },
@@ -543,6 +547,10 @@ export const STRUCT_IDS = new Set<number>([
   T.PLANKS, T.BRICK, T.CONCRETE, T.STEEL, T.LEAD, T.GLASS, T.STONEBLOCK,
   T.DIRT, T.GRASS, T.DOOR, T.STEELDOOR, T.HATCH,
 ]);
+
+// ---------- цены прокладки сетей (за метр, списываются после подтверждения) ----------
+export const WIRE_M_PRICE = 120;
+export const PIPE_M_PRICE = 900;
 
 // хрупкие опоры: под перегрузкой проламываются, а не отказывают
 export const FRANGIBLE = new Set<number>([T.TREE, T.LEAF, T.PLANKS, T.GLASS, T.DOOR]);

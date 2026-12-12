@@ -1,9 +1,9 @@
 // ============================================================
 // Отрисовка: side-view мир, освещение, частицы, устройства
 // ============================================================
-import { DEFS, T, TILE } from "./data";
+import { DEFS, ITEMS, T, TILE } from "./data";
 import type { Game } from "./engine";
-import { clamp, daylight, isSolid, doorOpen, loadProbe, mountDevOf, mountHasWireOf, mountHasPipeOf, REACH, stressOf } from "./engine";
+import { cancelRoute, clamp, daylight, isSolid, doorOpen, loadProbe, mountDevOf, mountHasWireOf, mountHasPipeOf, routeNewCells, routePrice, REACH, stressOf } from "./engine";
 
 const POWER_TILES = new Set<number>([T.WIRE, T.GENERATOR, T.SOLAR, T.LAMP, T.HEATER, T.FILTER]);
 
@@ -892,20 +892,67 @@ export function draw(ctx: CanvasRenderingContext2D, g: Game, time: number) {
     ctx.setLineDash([]);
   }
   if (g.mode === "wire" || g.mode === "pipe") {
-    // в режимах ЭЛ/ТРУБ — перекрестие с цветом сети
-    const c1 = g.mode === "wire" ? "#ffd54a" : "#9fb6c9";
-    ctx.strokeStyle = c1;
+    // режимы прокладки сетей: трасса-предпросмотр, цена, отметка обрыва из-за денег
+    const pipe = g.mode === "pipe";
+    const col = pipe ? "#9fb6c9" : "#ffd54a";
+    if (g.layCut && g.time - g.layCut.t < 4) {
+      const cx = (g.layCut.x + 0.5 - g.cam.x) * TILE * z + cw / 2;
+      const cy = (g.layCut.y + 0.5 - g.cam.y) * TILE * z + ch / 2;
+      const pl = 0.5 + Math.sin(time / 130) * 0.4;
+      ctx.strokeStyle = `rgba(239,83,80,${0.5 + pl * 0.5})`;
+      ctx.lineWidth = 2;
+      ctx.beginPath(); ctx.arc(cx, cy, 9 + pl * 4, 0, Math.PI * 2); ctx.stroke();
+      ctx.font = "bold 11px monospace";
+      ctx.fillStyle = "#ff8a80";
+      ctx.fillText("₽ кончились", cx + 13, cy + 4);
+    }
+    if (g.route) {
+      const r = g.route;
+      // маркер начала трассы
+      ctx.fillStyle = col;
+      ctx.fillRect(r.x0 * TILE + 4 - g.cam.x * TILE * z + cw / 2, r.y0 * TILE + 4 - g.cam.y * TILE * z + ch / 2, (TILE - 8) * z, (TILE - 8) * z);
+      const pts: [number, number][] = [
+        [(r.x0 + 0.5 - g.cam.x) * TILE * z + cw / 2, (r.y0 + 0.5 - g.cam.y) * TILE * z + ch / 2],
+        ...r.cells.map((i) => [
+          ((i % g.W) + 0.5 - g.cam.x) * TILE * z + cw / 2,
+          (Math.floor(i / g.W) + 0.5 - g.cam.y) * TILE * z + ch / 2,
+        ] as [number, number]),
+      ];
+      ctx.font = "10px monospace";
+      let label: string;
+      let bad = false;
+      if (pts.length > 1) {
+        ctx.strokeStyle = col;
+        ctx.lineWidth = 2;
+        ctx.setLineDash([3, 4]);
+        ctx.beginPath();
+        ctx.moveTo(pts[0][0], pts[0][1]);
+        for (let k = 1; k < pts.length; k++) ctx.lineTo(pts[k][0], pts[k][1]);
+        ctx.stroke();
+        ctx.setLineDash([]);
+        const newCells = routeNewCells(g);
+        const cost = newCells.length * routePrice(pipe);
+        bad = cost > g.money;
+        label = `${newCells.length} м · ${cost.toLocaleString("ru-RU")} ₽${bad ? " — НЕ ХВАТАЕТ" : ""}`;
+      } else {
+        bad = true;
+        label = "маршрут не найден";
+      }
+      const tw = ctx.measureText(label).width + 10;
+      let bx = clamp(mxp + 12, 2, cw - tw - 2);
+      let byy = clamp(myp - 26, 24, ch - 40);
+      ctx.fillStyle = bad ? "rgba(120,20,20,0.85)" : "rgba(15,25,15,0.82)";
+      ctx.fillRect(bx, byy, tw, 15);
+      ctx.fillStyle = bad ? "#ff8a80" : "#ffe082";
+      ctx.fillText(label, bx + 5, byy + 11);
+    }
+    // перекрестие с цветом сети
+    ctx.strokeStyle = col;
     ctx.lineWidth = 1.5;
     ctx.beginPath();
     ctx.moveTo(mxp - 7, myp); ctx.lineTo(mxp + 7, myp);
     ctx.moveTo(mxp, myp - 7); ctx.lineTo(mxp, myp + 7);
     ctx.stroke();
-    const okPlace = inReach && canPlaceAt(g, wx, wy, g.mode === "pipe" ? "pipe" : "wire").ok;
-    ctx.fillStyle = okPlace ? c1 : "rgba(230,90,90,0.9)";
-    const tx0 = Math.floor(wx) * TILE, ty0 = Math.floor(wy) * TILE;
-    ctx.globalAlpha = 0.35;
-    ctx.fillRect(tx0, ty0, TILE, TILE);
-    ctx.globalAlpha = 1;
   } else if (g.sel === "shotgun") {
     ctx.strokeStyle = "#ffd54a";
     ctx.lineWidth = 1.5;
@@ -958,7 +1005,6 @@ export function draw(ctx: CanvasRenderingContext2D, g: Game, time: number) {
 }
 
 // вспомогательное для курсора
-import { ITEMS } from "./data";
 import { canPlaceAt } from "./engine";
 function canPlaceQuick(g: Game, x: number, y: number): boolean {
   return canPlaceAt(g, x + 0.5, y + 0.5).ok;

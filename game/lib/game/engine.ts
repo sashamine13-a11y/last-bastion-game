@@ -3,8 +3,8 @@
 // 1 тайл = 1 метр. Y растёт вниз.
 // ============================================================
 import {
-  DEFS, DISASTERS, FRANGIBLE, ITEMS, MONEY_SOURCES, PREP_DAYS, STRUCT_IDS, T, TILE, WORLD_H, WORLD_W,
-  fmtWeight,
+  DEFS, DISASTERS, FRANGIBLE, ITEMS, MONEY_SOURCES, PIPE_M_PRICE, PREP_DAYS, STRUCT_IDS, T, TILE, WORLD_H, WORLD_W,
+  WIRE_M_PRICE, fmtWeight,
 } from "./data";
 import type { DisasterDef, ItemId } from "./data";
 
@@ -97,6 +97,8 @@ export interface Game {
   dirtySeal: boolean;
   dirtyPower: boolean;
   mode: BuildMode; // режим строительства
+  route: { x0: number; y0: number; tx: number; ty: number; cells: number[] } | null; // прокладка кабеля/трубы: точка → цель
+  layCut: { x: number; y: number; t: number } | null; // место, где кончились деньги на трассе
   dig: { idx: number; t: number; need: number; mount?: boolean; mountWire?: boolean; mountPipe?: boolean } | null;
   collapsing: boolean; // идёт обвал (защита от рекурсии)
   cam: { x: number; y: number; z: number };
@@ -262,6 +264,8 @@ export function createGame(): Game {
     sealed: false, filterOk: false,
     dirtySeal: true, dirtyPower: true,
     mode: "build",
+    route: null,
+    layCut: null,
     dig: null,
     collapsing: false,
     cam: { x: 0, y: 0, z: 1.3 },
@@ -579,6 +583,7 @@ export { mountDev as mountDevOf, mountHasWire as mountHasWireOf, mountHasPipe as
 
 // ---------- крепёж (монтажный слой) ----------
 // what: 'dev' — снять устройство, 'wire' — снять кабель, 'pipe' — снять трубу, 'all' — всё
+// демонтаж возвращает деньги за метры (сдал металлолом)
 function removeMount(g: Game, i: number, refund: boolean, what: "dev" | "wire" | "pipe" | "all" = "all", quiet = false) {
   const v = g.mount[i];
   if (!v) return;
@@ -592,13 +597,13 @@ function removeMount(g: Game, i: number, refund: boolean, what: "dev" | "wire" |
   }
   if ((what === "wire" || what === "all") && mountHasWire(v)) {
     g.mount[i] = what === "all" ? 0 : (v & ~MOUNT_WIRE);
-    if (refund) g.inv.wire = (g.inv.wire ?? 0) + 1;
+    if (refund) g.money += WIRE_M_PRICE;
     g.dirtyPower = true;
     if (!quiet) spawnParticles(g, (i % g.W) + 0.5, Math.floor(i / g.W) + 0.5, 3, "dust");
   }
   if ((what === "pipe" || what === "all") && mountHasPipe(v)) {
     g.mount[i] = what === "all" ? 0 : (v & ~MOUNT_PIPE);
-    if (refund) g.inv.pipe = (g.inv.pipe ?? 0) + 1;
+    if (refund) g.money += PIPE_M_PRICE;
     g.dirtyPower = true;
     if (!quiet) spawnParticles(g, (i % g.W) + 0.5, Math.floor(i / g.W) + 0.5, 3, "dust");
   }
@@ -1446,19 +1451,169 @@ function inSolid(g: Game): boolean {
 }
 void inSolid;
 
-// протяжка крепежа в режимах ЭЛ/ТРУБ: держим кнопку — тянется линия кабеля/трубы
-function layMount(g: Game) {
-  const wx = g.input.wx ?? 0, wy = g.input.wy ?? 0;
+// ============================================================
+// ПРОКЛАДКА СЕТЕЙ: режимы ЭЛ/ТРУБ с инструментом. Указываете две
+// точки — маршрут по стенам/потолку игра считает сама (Дейкстра),
+// деньги списываются за метры после подтверждения. Если денег
+// не хватает — линия обрывается на той клетке, где закончились.
+// ============================================================
+
+const routeTool = (pipe: boolean): ItemId => (pipe ? "pipetool" : "cabletool");
+export const routePrice = (pipe: boolean): number => (pipe ? PIPE_M_PRICE : WIRE_M_PRICE);
+export const hasRouteTool = (g: Game, pipe: boolean): boolean =>
+  (g.inv[routeTool(pipe)] ?? 0) > 0;
+
+// Дейкстра по клеткам. Стоимость шага: база 1; сквозь стену (сверление) +2;
+// клетка без опоры рядом +4 (провис); вдоль уже проложенной линии — 0.4.
+export function routePath(g: Game, x0: number, y0: number, x1: number, y1: number, pipe: boolean, maxCost = 240): number[] | null {
+  const inB = (x: number, y: number) => x >= 0 && y >= 0 && x < g.W && y < g.H;
+  if (!inB(x0, y0) || !inB(x1, y1)) return null;
+  const N = g.W * g.H;
+  const dist = new Float32Array(N).fill(Infinity);
+  const prev = new Int32Array(N).fill(-1);
+  const done = new Uint8Array(N);
+  const supported = (x: number, y: number) => {
+    for (const [dx, dy] of [[1, 0], [-1, 0], [0, 1], [0, -1]] as const) {
+      const nx = x + dx, ny = y + dy;
+      if (!inB(nx, ny)) continue;
+      if (isSolid(g, idxOf(nx, ny))) return true;
+    }
+    return false;
+  };
+  const passable = (i: number) => g.tiles[i] !== T.BEDROCK && !g.water[i];
+  const hasLine = (i: number) => (pipe ? mountHasPipe(g.mount[i]) : mountHasWire(g.mount[i]));
+  // простая двоичная куча
+  const hI: number[] = [], hK: number[] = [];
+  const push = (k: number, d: number) => {
+    hI.push(k); hK.push(d);
+    let c = hI.length - 1;
+    while (c > 0) { const p = (c - 1) >> 1; if (hK[p] <= hK[c]) break; [hI[p], hI[c]] = [hI[c], hI[p]]; [hK[p], hK[c]] = [hK[c], hK[p]]; c = p; }
+  };
+  const pop = (): number => {
+    const k = hI[0];
+    const lk = hI.pop()!, ld = hK.pop()!;
+    if (hI.length) {
+      hI[0] = lk; hK[0] = ld;
+      let c = 0;
+      for (;;) {
+        const l = 2 * c + 1, r = l + 1; let m = c;
+        if (l < hI.length && hK[l] < hK[m]) m = l;
+        if (r < hI.length && hK[r] < hK[m]) m = r;
+        if (m === c) break;
+        [hI[c], hI[m]] = [hI[m], hI[c]]; [hK[c], hK[m]] = [hK[m], hK[c]]; c = m;
+      }
+    }
+    return k;
+  };
+  const tI = idxOf(x1, y1);
+  if (!passable(tI)) return null;
+  const s = idxOf(x0, y0);
+  dist[s] = 0; push(s, 0);
+  let found = false;
+  while (hI.length) {
+    const k = pop();
+    const d = dist[k];
+    if (done[k]) continue;
+    done[k] = 1;
+    if (k === tI) { found = true; break; }
+    const x = k % g.W, y = Math.floor(k / g.W);
+    for (const [dx, dy] of [[1, 0], [-1, 0], [0, 1], [0, -1]] as const) {
+      const nx = x + dx, ny = y + dy;
+      if (!inB(nx, ny)) continue;
+      const ni = idxOf(nx, ny);
+      if (done[ni] || !passable(ni)) continue;
+      let c = 1;
+      if (DEFS[g.tiles[ni]].solid) c += 2; // сверление сквозь стену
+      if (!supported(nx, ny) && !hasLine(ni)) c += 4; // провис без опоры
+      if (hasLine(ni)) c = 0.4; // вдоль уже проложенной линии дешевле
+      const nd = d + c;
+      if (nd < dist[ni] && nd <= maxCost) { dist[ni] = nd; prev[ni] = k; push(ni, nd); }
+    }
+  }
+  if (!found) return null;
+  const cells: number[] = [];
+  let c = tI;
+  while (c !== -1 && c !== s) { cells.push(c); c = prev[c]; }
+  cells.reverse();
+  return cells;
+}
+
+// начало трассы: первый клик (нужен инструмент)
+export function startRoute(g: Game, wx: number, wy: number): boolean {
+  const pipe = g.mode === "pipe";
+  if (!hasRouteTool(g, pipe)) {
+    pushMsg(g, `Нужен ${pipe ? "трубоукладчик" : "кабелеукладчик"} — купите в магазине (B).`, "warn");
+    return false;
+  }
   const x = Math.floor(wx), y = Math.floor(wy);
-  if (x < 0 || y < 0 || x >= g.W || y >= g.H) return;
-  if (distToPlayer(g, wx, wy) > REACH) return;
-  const i = idxOf(x, y);
-  // уже проложено здесь — молча пропускаем, чтобы не спамить при протяжке
-  if (g.mode === "wire" && mountHasWire(g.mount[i])) return;
-  if (g.mode === "pipe" && mountHasPipe(g.mount[i])) return;
-  const item: ItemId = g.mode === "pipe" ? "pipe" : "wire";
-  if ((g.inv[item] ?? 0) <= 0) return;
-  placeAt(g, wx, wy, item);
+  if (x < 0 || y < 0 || x >= g.W || y >= g.H) return false;
+  g.route = { x0: x, y0: y, tx: x, ty: y, cells: [] };
+  pushMsg(g, pipe
+    ? "Трубоукладчик готов: укажите конечную точку (второй клик). Демонтаж трубы — кирка/лопата, деньги вернутся."
+    : "Кабелеукладчик готов: укажите конечную точку (второй клик). ПКМ — отмена.", "info");
+  return true;
+}
+
+// предпросмотр: пересчёт маршрута к текущей цели (если клетка цели сменилась)
+function updateRoutePreview(g: Game) {
+  const r = g.route;
+  if (!r) return;
+  const wx = g.input.wx ?? -99, wy = g.input.wy ?? -99;
+  const tx = Math.floor(wx), ty = Math.floor(wy);
+  if (tx === r.tx && ty === r.ty) return;
+  r.tx = tx; r.ty = ty;
+  r.cells = routePath(g, r.x0, r.y0, tx, ty, g.mode === "pipe") ?? [];
+}
+
+// сколько метров линии надо реально положить (уже существующие — бесплатно)
+export function routeNewCells(g: Game): number[] {
+  const r = g.route;
+  if (!r) return [];
+  const bit = g.mode === "pipe" ? MOUNT_PIPE : MOUNT_WIRE;
+  return r.cells.filter((i) => (g.mount[i] & bit) === 0);
+}
+
+// подтверждение: списываем деньги за метры, кладём трассу.
+// Если денег не хватает — кладём сколько есть и помечаем клетку обрыва.
+export function confirmRoute(g: Game): boolean {
+  const r = g.route;
+  if (!r) return false;
+  updateRoutePreview(g);
+  const pipe = g.mode === "pipe";
+  const price = routePrice(pipe);
+  const bit = pipe ? MOUNT_PIPE : MOUNT_WIRE;
+  const cells = routeNewCells(g);
+  if (cells.length === 0) {
+    pushMsg(g, pipe ? "Здесь труба уже проложена." : "Здесь кабель уже проложен.", "info");
+    g.route = null;
+    return false;
+  }
+  let laid = 0;
+  let cut: { x: number; y: number } | null = null;
+  for (const i of cells) {
+    if (g.money < price) { cut = { x: i % g.W, y: Math.floor(i / g.W) }; break; }
+    g.money -= price;
+    g.mount[i] |= bit;
+    laid++;
+    spawnParticles(g, (i % g.W) + 0.5, Math.floor(i / g.W) + 0.5, 1, "spark");
+  }
+  g.dirtyPower = true;
+  g.route = null;
+  if (cut) {
+    g.layCut = { x: cut.x, y: cut.y, t: g.time };
+    pushMsg(g, `ДЕНЬГИ КОНЧИЛИСЬ: проложено ${laid} из ${cells.length} м. Линия оборвалась на отметке — заработаете, достроите.`, "bad");
+  } else {
+    const total = laid * price;
+    pushMsg(g, pipe
+      ? `Проложено ${laid} м воздуховода — оплачено ${total.toLocaleString("ru-RU")} ₽.`
+      : `Проложено ${laid} м кабеля — оплачено ${total.toLocaleString("ru-RU")} ₽.`, "good");
+  }
+  return true;
+}
+
+export function cancelRoute(g: Game, quiet = false) {
+  if (g.route && !quiet) pushMsg(g, "Маршрут отменён.", "info");
+  g.route = null;
 }
 
 function needsUpdate(g: Game, dt: number) {
@@ -1732,25 +1887,22 @@ function stepPhysics(g: Game, dt: number) {
   p.hurtT = Math.max(0, p.hurtT - dt);
   p.swing = Math.max(0, p.swing - dt);
 
-  // копание / протяжка кабеля и труб / стройка — все действия КУРСОРОМ
-  if (inp.mouseDown) {
-    if (g.mode === "wire" || g.mode === "pipe") {
-      layMount(g);
-    } else if (g.mode === "dig" || (g.mode === "build" && g.sel !== "shotgun" && !ITEMS[g.sel as ItemId]?.place)) {
-      startDig(g, inp.wx ?? 0, inp.wy ?? 0);
-      if (g.dig && g.dig.need < 1e8) {
-        g.dig.t += dt;
-        p.swing = 0.2;
-        if (Math.random() < dt * 6)
-          spawnParticles(g, (g.dig.idx % g.W) + 0.5, Math.floor(g.dig.idx / g.W) + 0.5, 1, "dust");
-        if (g.dig.t >= g.dig.need) {
-          if (g.dig.mount) removeMount(g, g.dig.idx, true, g.dig.mountPipe ? "pipe" : g.dig.mountWire ? "wire" : "dev");
-          else breakTile(g, g.dig.idx, true);
-          g.dig = null;
-        }
+  // копание — курсором; в ЭЛ/ТРУБ обновляем предпросмотр маршрута
+  if (inp.mouseDown && (g.mode === "dig" || (g.mode === "build" && g.sel !== "shotgun" && !ITEMS[g.sel as ItemId]?.place))) {
+    startDig(g, inp.wx ?? 0, inp.wy ?? 0);
+    if (g.dig && g.dig.need < 1e8) {
+      g.dig.t += dt;
+      p.swing = 0.2;
+      if (Math.random() < dt * 6)
+        spawnParticles(g, (g.dig.idx % g.W) + 0.5, Math.floor(g.dig.idx / g.W) + 0.5, 1, "dust");
+      if (g.dig.t >= g.dig.need) {
+        if (g.dig.mount) removeMount(g, g.dig.idx, true, g.dig.mountPipe ? "pipe" : g.dig.mountWire ? "wire" : "dev");
+        else breakTile(g, g.dig.idx, true);
+        g.dig = null;
       }
-    } else g.dig = null;
+    }
   } else g.dig = null;
+  if ((g.mode === "wire" || g.mode === "pipe") && g.route) updateRoutePreview(g);
 
   // враги и пули
   for (const e of [...g.enemies]) enemyAI(g, e, dt);
