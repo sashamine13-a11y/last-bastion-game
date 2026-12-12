@@ -37,6 +37,7 @@ export default function Game() {
   const [speed, setSpeed] = useState(1);
   const [briefMoney, setBriefMoney] = useState(0);
   const [hudMin, setHudMin] = useState(false);
+  const [digMode, setDigMode] = useState(false);
   const [touchMode] = useState(isTouchDevice);
 
   const gameRef = useRef<Game | null>(null);
@@ -48,10 +49,12 @@ export default function Game() {
   const pausedRef = useRef(false);
   const speedRef = useRef(1);
   const shopRef = useRef(false);
+  const digModeRef = useRef(false);
 
   pausedRef.current = paused;
   speedRef.current = speed;
   shopRef.current = shopOpen || helpOpen;
+  digModeRef.current = digMode;
 
   const bump = useCallback(() => setBump((b) => (b + 1) % 1000000), []);
 
@@ -106,6 +109,7 @@ export default function Game() {
     const loop = (now: number) => {
       const g = gameRef.current;
       if (!g) return;
+      g.input.digMode = digModeRef.current;
       (window as unknown as Record<string, unknown>).__g = g;
       (window as unknown as Record<string, unknown>).__dev = { placeDev, tileAt: (x: number, y: number) => g.tiles[y * g.W + x], T, DISASTERS: DISASTERS_ARR };
       const dt = Math.min(80, now - (lastRef.current || now));
@@ -135,7 +139,9 @@ export default function Game() {
     };
     canvas.addEventListener("wheel", wheelH, { passive: false });
 
-    // сенсорное управление: тап/удержание по канвасу = копать/ставить/стрелять
+    // сенсорное управление: жесты вместо джойстика.
+    // один палец — панорама камеры (или копание в режиме КОП), два пальца — щипок-зум,
+    // короткий тап без движения — поставить блок / выстрел
     const touchToWorld = (t: Touch) => {
       const gg = gameRef.current;
       if (!gg) return;
@@ -145,30 +151,76 @@ export default function Game() {
       gg.input.wx = gg.cam.x + (gg.input.mx - r.width / 2) / (TILE * gg.cam.z);
       gg.input.wy = gg.cam.y + (gg.input.my - r.height / 2) / (TILE * gg.cam.z);
     };
+    let pan: { id: number; sx: number; sy: number; wx: number; wy: number; moved: boolean; t0: number } | null = null;
+    let pinch: { d0: number; z0: number } | null = null;
     const onTouchStart = (e: TouchEvent) => {
       const gg = gameRef.current;
       if (!gg) return;
       e.preventDefault();
+      if (e.touches.length >= 2) {
+        const a = e.touches[0], b = e.touches[1];
+        pinch = { d0: Math.hypot(a.clientX - b.clientX, a.clientY - b.clientY), z0: gg.cam.z };
+        gg.input.mouseDown = false;
+        pan = null;
+        return;
+      }
       const t = e.changedTouches[0];
       if (!t) return;
       touchToWorld(t);
-      if (gg.sel === "shotgun") shootOnce(gg);
-      else if (gg.sel !== "hand" && ITEMS[gg.sel as ItemId]?.place) placeAt(gg, gg.input.wx ?? 0, gg.input.wy ?? 0);
-      gg.input.mouseDown = true;
+      if (digModeRef.current) {
+        if (gg.sel === "shotgun") shootOnce(gg);
+        gg.input.mouseDown = true;
+      } else {
+        pan = { id: t.identifier, sx: t.clientX, sy: t.clientY, wx: gg.player.x, wy: gg.player.y, moved: false, t0: performance.now() };
+        gg.input.mouseDown = false;
+      }
       bump();
     };
     const onTouchMove = (e: TouchEvent) => {
       const gg = gameRef.current;
-      if (!gg || !gg.input.mouseDown) return;
+      if (!gg) return;
       e.preventDefault();
-      const t = e.changedTouches[0];
-      if (t) touchToWorld(t);
+      if (pinch && e.touches.length >= 2) {
+        const a = e.touches[0], b = e.touches[1];
+        const d = Math.hypot(a.clientX - b.clientX, a.clientY - b.clientY);
+        if (pinch.d0 > 4) gg.cam.z = clamp(pinch.z0 * (d / pinch.d0), 0.45, 1.9);
+        return;
+      }
+      const t = e.touches[0];
+      if (!t) return;
+      if (digModeRef.current) {
+        if (gg.input.mouseDown) touchToWorld(t);
+        return;
+      }
+      if (!pan || t.identifier !== pan.id) return;
+      const dx = t.clientX - pan.sx, dy = t.clientY - pan.sy;
+      if (Math.abs(dx) + Math.abs(dy) > 6) pan.moved = true;
+      gg.player.x = clamp(pan.wx - dx / (TILE * gg.cam.z), 1.5, gg.W - 1.5);
+      gg.player.y = clamp(pan.wy - dy / (TILE * gg.cam.z), 2, gg.H - 0.5);
+      touchToWorld(t);
     };
     const onTouchEnd = (e: TouchEvent) => {
       const gg = gameRef.current;
       if (!gg) return;
-      if (e.touches.length === 0) gg.input.mouseDown = false;
-      else if (e.changedTouches[0]) touchToWorld(e.touches[0]);
+      if (e.touches.length < 2) pinch = null;
+      if (e.touches.length === 0) {
+        gg.input.mouseDown = false;
+        const p0 = pan;
+        pan = null;
+        if (!digModeRef.current && p0 && !p0.moved && performance.now() - p0.t0 < 350) {
+          const t = e.changedTouches[0];
+          if (t) touchToWorld(t);
+          if (gg.sel === "shotgun") shootOnce(gg);
+          else if (gg.sel !== "hand" && ITEMS[gg.sel as ItemId]?.place) placeAt(gg, gg.input.wx ?? 0, gg.input.wy ?? 0);
+          bump();
+        }
+      } else if (!digModeRef.current) {
+        const t = e.touches[0];
+        if (t) {
+          touchToWorld(t);
+          pan = { id: t.identifier, sx: t.clientX, sy: t.clientY, wx: gg.player.x, wy: gg.player.y, moved: true, t0: performance.now() };
+        }
+      }
     };
     canvas.addEventListener("touchstart", onTouchStart, { passive: false });
     canvas.addEventListener("touchmove", onTouchMove, { passive: false });
@@ -285,7 +337,7 @@ export default function Game() {
           <div className="controls-hint">
             <span>Фантомная камера: A/D/W/S — полёт</span><span>ЛКМ — копать/ставить/стрелять</span>
             <span>E — двери и устройства</span><span>B — магазин</span><span>1–9 — быстрый выбор</span>
-            <span>Колесо — зум</span><span>H — помощь</span><span>На телефоне — джойстик и кнопки</span>
+            <span>Колесо — зум</span><span>H — помощь</span><span>На телефоне: жест пальцем — полёт, щипок — зум, КОП — копание</span>
           </div>
           <button className="btn btn-primary btn-big" onClick={newRound}>НОВАЯ ИГРА</button>
         </div>
@@ -393,14 +445,23 @@ export default function Game() {
             </div>
           </div>
         )}
+        {touchMode && (
+          <div className="msgs">
+            {g.msgs.slice(-5).map((m) => (
+              <div key={m.id} className={`msg msg-${m.kind}`}>{m.text}</div>
+            ))}
+          </div>
+        )}
       </div>
 
-      {/* сообщения */}
-      <div className="msgs">
-        {g.msgs.slice(-5).map((m) => (
-          <div key={m.id} className={`msg msg-${m.kind}`}>{m.text}</div>
-        ))}
-      </div>
+      {/* сообщения (на ПК — снизу слева, на сенсорных — внутри верхней панели) */}
+      {!touchMode && (
+        <div className="msgs">
+          {g.msgs.slice(-5).map((m) => (
+            <div key={m.id} className={`msg msg-${m.kind}`}>{m.text}</div>
+          ))}
+        </div>
+      )}
 
       {/* хотбар */}
       <div className="hotbar">
@@ -431,15 +492,15 @@ export default function Game() {
 
       {/* сенсорное управление */}
       {touchMode && !paused && !over && (
-        <>
-          <Joystick gameRef={gameRef} />
-          <div className="touch-btns">
-            <button className="tbtn" onClick={() => { interact(g); bump(); }}>E</button>
-            <button className="tbtn" onClick={() => setShopOpen((v) => !v)}>B</button>
-            <button className="tbtn tbtn-sm" onClick={() => { g.cam.z = clamp(g.cam.z * 1.25, 0.45, 1.9); bump(); }}>+</button>
-            <button className="tbtn tbtn-sm" onClick={() => { g.cam.z = clamp(g.cam.z / 1.25, 0.45, 1.9); bump(); }}>−</button>
-          </div>
-        </>
+        <div className="touch-btns">
+          <button className="tbtn" onClick={() => { interact(g); bump(); }}>E</button>
+          <button className="tbtn" onClick={() => setShopOpen((v) => !v)}>B</button>
+          <button
+            className={`tbtn tbtn-dig ${digMode ? "tbtn-on" : ""}`}
+            onClick={() => setDigMode((v) => !v)}
+            title="Режим копания: удерживайте палец на мире, чтобы копать"
+          >КОП</button>
+        </div>
       )}
 
       {/* магазин */}
@@ -493,7 +554,8 @@ export default function Game() {
                 ЛКМ — копать инструментом / ставить блок / стрелять<br />
                 ПКМ или E — двери, генератор (заправка), печь, кровать<br />
                 B — магазин, 1–9 — быстрый слот, колесо — зум, Esc — пауза<br />
-                На сенсорном экране: джойстик слева, кнопки E/B справа, тап по миру — действие</div>
+                На сенсорном экране: ведите пальцем — полёт камеры, щипок двумя пальцами — зум,<br />
+                КОП — режим копания (удерживайте палец на мире, чтобы копать), короткий тап — поставить блок, E/B — устройства и магазин</div>
               <div><b>Стройка</b><br />
                 Копайте котлован (лопата — земля, кирка — камень). Стены, крыша, вход — вручную.<br />
                 Дверь ставится на 2 м высоты, открывается на E. Люк — полная герметичность.<br />
@@ -568,52 +630,6 @@ export default function Game() {
 }
 
 // ---------- вспомогательные ----------
-function Joystick({ gameRef }: { gameRef: React.RefObject<Game | null> }) {
-  const knobRef = useRef<HTMLDivElement | null>(null);
-  const pid = useRef<number | null>(null);
-  const R = 52;
-
-  const apply = (dx: number, dy: number) => {
-    const g = gameRef.current;
-    if (!g) return;
-    const dead = 0.28;
-    const nx = dx / R, ny = dy / R;
-    g.input.l = nx < -dead; g.input.r = nx > dead;
-    g.input.u = ny < -dead; g.input.d = ny > dead;
-    if (knobRef.current)
-      knobRef.current.style.transform = `translate(${clamp(dx, -R, R)}px, ${clamp(dy, -R, R)}px)`;
-  };
-  const reset = () => {
-    pid.current = null;
-    const g = gameRef.current;
-    if (g) g.input.l = g.input.r = g.input.u = g.input.d = false;
-    if (knobRef.current) knobRef.current.style.transform = "translate(0px, 0px)";
-  };
-
-  return (
-    <div
-      className="joy"
-      onPointerDown={(e) => {
-        if (pid.current !== null) return;
-        pid.current = e.pointerId;
-        (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
-        const r = e.currentTarget.getBoundingClientRect();
-        apply(e.clientX - (r.left + r.width / 2), e.clientY - (r.top + r.height / 2));
-        e.preventDefault();
-      }}
-      onPointerMove={(e) => {
-        if (e.pointerId !== pid.current) return;
-        const r = e.currentTarget.getBoundingClientRect();
-        apply(e.clientX - (r.left + r.width / 2), e.clientY - (r.top + r.height / 2));
-      }}
-      onPointerUp={(e) => { if (e.pointerId === pid.current) reset(); }}
-      onPointerCancel={(e) => { if (e.pointerId === pid.current) reset(); }}
-    >
-      <div className="joy-knob" ref={knobRef} />
-    </div>
-  );
-}
-
 function hotbarItems(g: Game): string[] {
   const list: string[] = ["hand"];
   for (const id of HOT_ORDER) if ((g.inv[id] ?? 0) > 0) list.push(id);

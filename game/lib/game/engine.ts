@@ -92,6 +92,7 @@ export interface Game {
     l: boolean; r: boolean; u: boolean; d: boolean;
     mx: number; my: number; cw: number; ch: number;
     mouseDown: boolean; rDown: boolean;
+    digMode?: boolean; // сенсорный режим копания
     wx?: number; wy?: number;
   };
   timers: {
@@ -1225,7 +1226,7 @@ function stepPhysics(g: Game, dt: number) {
   p.swing = Math.max(0, p.swing - dt);
 
   // копание
-  if (inp.mouseDown && g.sel !== "shotgun" && !ITEMS[g.sel as ItemId]?.place) {
+  if (inp.mouseDown && (inp.digMode || (g.sel !== "shotgun" && !ITEMS[g.sel as ItemId]?.place))) {
     startDig(g, inp.wx ?? 0, inp.wy ?? 0);
     if (g.dig && g.dig.need < 1e8) {
       g.dig.t += dt;
