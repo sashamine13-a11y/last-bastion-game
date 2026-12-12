@@ -3,7 +3,8 @@
 // 1 тайл = 1 метр. Y растёт вниз.
 // ============================================================
 import {
-  DEFS, DISASTERS, ITEMS, MONEY_SOURCES, PREP_DAYS, T, TILE, WORLD_H, WORLD_W,
+  DEFS, DISASTERS, FRANGIBLE, ITEMS, MONEY_SOURCES, PREP_DAYS, STRUCT_IDS, T, TILE, WORLD_H, WORLD_W,
+  fmtWeight,
 } from "./data";
 import type { DisasterDef, ItemId } from "./data";
 
@@ -54,6 +55,8 @@ export interface Msg { id: number; text: string; kind: "info" | "warn" | "good" 
 export interface Game {
   W: number; H: number;
   tiles: Uint8Array;
+  mount: Uint8Array; // крепёж (кабель, лампа, аптечка, радио) — не занимает клетку
+  placed: Set<number>; // клетки, заполненные игроком (учёт в нагрузках)
   hpArr: Float32Array;
   meta: Map<number, DeviceMeta>;
   topO: Int16Array; // первый ряд, блокирующий небо, в столбце
@@ -83,7 +86,8 @@ export interface Game {
   filterOk: boolean;
   dirtySeal: boolean;
   dirtyPower: boolean;
-  dig: { idx: number; t: number; need: number } | null;
+  dig: { idx: number; t: number; need: number; mount?: boolean; mountWire?: boolean } | null;
+  collapsing: boolean; // идёт обвал (защита от рекурсии)
   cam: { x: number; y: number; z: number };
   shake: number;
   msgs: Msg[];
@@ -224,6 +228,8 @@ export function createGame(): Game {
   const g: Game = {
     W: WORLD_W, H: WORLD_H,
     tiles: new Uint8Array(WORLD_W * WORLD_H),
+    mount: new Uint8Array(WORLD_W * WORLD_H),
+    placed: new Set<number>(),
     hpArr: new Float32Array(WORLD_W * WORLD_H),
     meta: new Map(),
     topO: new Int16Array(WORLD_W),
@@ -246,6 +252,7 @@ export function createGame(): Game {
     sealed: false, filterOk: false,
     dirtySeal: true, dirtyPower: true,
     dig: null,
+    collapsing: false,
     cam: { x: 0, y: 0, z: 1 },
     shake: 0,
     msgs: [], msgId: 0,
@@ -320,8 +327,14 @@ export function startDig(g: Game, wx: number, wy: number) {
   if (x < 0 || y < 0 || x >= g.W || y >= g.H) { g.dig = null; return; }
   const i = idxOf(x, y);
   const id = g.tiles[i];
-  if (id === T.AIR || id === T.WATER || id === T.BEDROCK) { g.dig = null; return; }
   if (distToPlayer(g, wx, wy) > REACH) { g.dig = null; return; }
+  // сначала снимаем крепёж (сначала устройство, потом кабель) — быстро
+  if (g.mount[i]) {
+    const isDev = mountDev(g.mount[i]) !== 0;
+    if (!g.dig || g.dig.idx !== i || !g.dig.mount) g.dig = { idx: i, t: 0, need: isDev ? 0.35 : 0.2, mount: true, mountWire: !isDev };
+    return;
+  }
+  if (id === T.AIR || id === T.WATER || id === T.BEDROCK) { g.dig = null; return; }
   const p = toolPower(g.sel, id);
   if (p <= 0) {
     if (!g.dig || g.dig.idx !== i)
@@ -341,22 +354,245 @@ function breakTile(g: Game, i: number, refund: boolean, silent = false) {
   if (id === T.DOOR || id === T.STEELDOOR || id === T.HATCH) {
     const m = g.meta.get(i);
     const other = m?.pair !== undefined ? m.pair : m?.top;
-    if (other !== undefined) { g.tiles[other] = T.AIR; g.meta.delete(other); }
+    if (other !== undefined) { g.tiles[other] = T.AIR; g.meta.delete(other); g.placed.delete(other); }
     g.meta.delete(i);
     if (refund && def.item) g.inv[def.item] = (g.inv[def.item] ?? 0) + 1;
   } else if (refund && def.item) {
     if (id === T.TREE) g.inv.wood = (g.inv.wood ?? 0) + 2;
     else if (id !== T.LEAF) g.inv[def.item] = (g.inv[def.item] ?? 0) + 1;
   }
-  if (id === T.GENERATOR || id === T.SOLAR || id === T.FILTER || id === T.HEATER || id === T.LAMP)
+  if (id === T.GENERATOR || id === T.SOLAR || id === T.FILTER || id === T.HEATER)
     pushMsg(g, `${def.name} разрушена!`, "bad");
   g.tiles[i] = T.AIR;
   g.meta.delete(i);
   g.water[i] = 0;
+  g.placed.delete(i);
   recomputeColumn(g, x);
   g.dirtySeal = true; g.dirtyPower = true;
   g.stats.dug++;
   spawnParticles(g, x + 0.5, y + 0.5, 5, "dust");
+  mountFallCheck(g, x, y);
+  collapseCheck(g, [idxOf(x, y - 1), idxOf(x - 1, y), idxOf(x + 1, y), idxOf(x, y + 1)]);
+}
+
+// ============================================================
+// НАГРУЗКА И ОБВАЛЫ: у материалов есть вес, несущая способность и пролёт.
+// ============================================================
+
+// масса всей стопки несущих блоков прямо над (x, y)
+export function stackLoadAbove(g: Game, x: number, y: number): number {
+  let L = 0;
+  for (let yy = y - 1; yy >= 0; yy--) {
+    const d = DEFS[g.tiles[idxOf(x, yy)]];
+    if (!d.mass || !d.solid) break;
+    L += d.mass;
+  }
+  return L;
+}
+
+// закреплён ли блок. Два пути:
+//  1) нагрузка уходит вниз: цепочка несущих блоков (горизонт ≤ maxHops = пролёт,
+//     вертикаль вниз бесплатно) приводит к твёрдому телу СТРОГО НИЖЕ исходного уровня;
+//  2) подвес к природному массиву: не дальше 2 несущих блоков вверх — порода/земля.
+export function anchored(g: Game, sx: number, sy: number, maxHops: number): boolean {
+  for (let k = 1; k <= 2; k++) {
+    const yy = sy - k;
+    if (yy < 0) return true;
+    const i = idxOf(sx, yy);
+    if (!DEFS[g.tiles[i]].solid) break;
+    if (!g.placed.has(i)) return true; // природная порода над головой
+  }
+  const seen = new Set<number>([idxOf(sx, sy)]);
+  const q: [number, number, number][] = [[sx, sy, 0]];
+  while (q.length) {
+    const [x, y, h] = q.shift()!;
+    if (y + 1 >= g.H) return true;
+    if (y + 1 > sy && isSolid(g, idxOf(x, y + 1))) return true;
+    if (h >= maxHops) continue;
+    for (const [dx, dy] of [[1, 0], [-1, 0], [0, 1]] as const) {
+      const nx = x + dx, ny = y + dy;
+      if (nx < 0 || ny < 0 || nx >= g.W || ny >= g.H) continue;
+      const ni = idxOf(nx, ny);
+      if (seen.has(ni)) continue;
+      const d = DEFS[g.tiles[ni]];
+      if (!d.mass || !d.solid) continue; // путь только по несущим блокам
+      seen.add(ni);
+      q.push([nx, ny, dy === 0 ? h + 1 : h]);
+    }
+  }
+  return false;
+}
+
+// проверка опоры при установке нового блока. Чистая функция: ничего не меняет,
+// возвращает план (нужно ли крушить хрупкие опоры, куда упадёт блок).
+export interface SupportPlan { ok: boolean; why: string; crush: number[]; landY: number; load: number; }
+
+export function supportCheck(g: Game, x: number, y: number, nameNew: string, massNew: number, capNew: number, spanNew: number): SupportPlan {
+  const fail = (why: string): SupportPlan => ({ ok: false, why, crush: [], landY: y, load: massNew });
+  if (x < 0 || y < 0 || x >= g.W || y >= g.H) return fail("за границей мира");
+  const stackAbove = stackLoadAbove(g, x, y);
+
+  // подвес на чём-то сверху (кладка «снизу вверх от потолка»)
+  if (y > 0 && isSolid(g, idxOf(x, y - 1)))
+    return { ok: true, why: "", crush: [], landY: y, load: massNew + stackAbove };
+
+  // собственный предел прочности: стекло под стопой бетона не поставить
+  if (capNew < 1e8 && stackAbove > capNew)
+    return fail(`${nameNew} не удержит ${fmtWeight(stackAbove)} сверху`);
+
+  // падение вниз с проламыванием хрупких опор (симуляция: проломленные клетки = воздух)
+  let cy = y;
+  const crush: number[] = [];
+  const crushed = new Set<number>();
+  for (let iter = 0; iter < 40; iter++) {
+    const sy = cy + 1;
+    if (sy >= g.H) break;
+    const belowI = idxOf(x, sy);
+    const belowCrushed = crushed.has(belowI);
+    if (!belowCrushed && isSolid(g, belowI)) {
+      // цепочка опор вниз: каждая несущая клетка держит всё, что выше
+      let L = massNew + stackAbove;
+      let k = sy;
+      let failIdx = -1, failCap = 0;
+      while (k < g.H) {
+        const ii = idxOf(x, k);
+        if (crushed.has(ii)) { k++; continue; } // проломлено — считаем воздухом
+        if (!isSolid(g, ii)) break;
+        const d = DEFS[g.tiles[ii]];
+        L += d.mass || 0;
+        const cap = d.cap ?? 0;
+        if (cap < 1e8 && L > cap) { failIdx = k; failCap = cap; break; }
+        if (cap >= 1e8) { k = g.H; break; } // грунт и порода держат всё
+        k++;
+      }
+      if (failIdx < 0)
+        return { ok: true, why: "", crush, landY: cy, load: L };
+      const fid = g.tiles[idxOf(x, failIdx)];
+      if (!FRANGIBLE.has(fid))
+        return fail(`${DEFS[fid].name.toLowerCase()} держит до ${fmtWeight(failCap)}, а нагрузка будет ${fmtWeight(L)}`);
+      crush.push(idxOf(x, failIdx));
+      crushed.add(idxOf(x, failIdx));
+      cy = failIdx; // блок проседает на место проломленной опоры
+    } else {
+      const tid = g.tiles[belowI];
+      if (!belowCrushed && (tid === T.AIR || tid === T.WATER)) break; // прямой опоры снизу нет
+      if (!belowCrushed) crush.push(belowI); // листва/приборы на пути падения
+      crushed.add(belowI);
+      cy = sy;
+    }
+  }
+
+  // снизу опоры нет и ничего не проламывалось — держит горизонтальный пролёт?
+  if (crush.length === 0 && spanNew > 0 && anchored(g, x, y, spanNew))
+    return { ok: true, why: "", crush: [], landY: y, load: massNew + stackAbove };
+  if (crush.length === 0)
+    return fail(spanNew > 0
+      ? `${nameNew.toLowerCase()}: до ближайшей опоры дальше ${spanNew} м — нужна подпорка`
+      : `${nameNew.toLowerCase()} не держится в воздухе — нужна опора снизу или сверху`);
+  return fail("опора не выдержала — под блоком пустота до самого низа");
+}
+
+// проверка планового обвала вокруг разрушенных клеток
+function collapseCheck(g: Game, seeds: number[]) {
+  if (g.collapsing) return;
+  g.collapsing = true;
+  let fallen = 0;
+  const q = [...new Set(seeds)];
+  try {
+    while (q.length && fallen < 120) {
+      const i = q.shift()!;
+      const id = g.tiles[i];
+      const d = DEFS[id];
+      if (!d.mass || !d.solid) continue;
+      const x = i % g.W, y = Math.floor(i / g.W);
+      if (anchored(g, x, y, d.span ?? 0)) continue;
+      const dmg = Math.min(55, (d.mass ?? 0) / 120);
+      const p = g.player;
+      if (Math.hypot(p.x - (x + 0.5), (p.y - 0.9) - (y + 0.5)) < 2.2)
+        hurtPlayer(g, dmg, "обвал конструкции");
+      for (const e of [...g.enemies]) {
+        if (Math.hypot(e.x - (x + 0.5), (e.y - 0.9) - (y + 0.5)) < 2.2) {
+          e.hp -= dmg * 1.4;
+          if (e.hp <= 0) killEnemy(g, e);
+        }
+      }
+      breakTile(g, i, false, true);
+      fallen++;
+      g.shake = Math.max(g.shake, 0.35);
+      q.push(idxOf(x, y - 1), idxOf(x - 1, y), idxOf(x + 1, y), idxOf(x, y + 1));
+    }
+  } finally { g.collapsing = false; }
+  if (fallen > 0)
+    pushMsg(g, `ОБВАЛ! Рухнуло блоков: ${fallen}. Материалы потеряны.`, "bad");
+}
+
+const MOUNT_WIRE = 128; // бит 7: в клетке есть кабель (младшие биты — устройство)
+const mountDev = (v: number) => v & 127;
+const mountHasWire = (v: number) => (v & MOUNT_WIRE) !== 0;
+export { mountDev as mountDevOf, mountHasWire as mountHasWireOf };
+
+// ---------- крепёж (монтажный слой) ----------
+// what: 'dev' — снять устройство, 'wire' — снять кабель, 'all' — всё
+function removeMount(g: Game, i: number, refund: boolean, what: "dev" | "wire" | "all" = "all", quiet = false) {
+  const v = g.mount[i];
+  if (!v) return;
+  const dev = mountDev(v);
+  if ((what === "dev" || what === "all") && dev) {
+    g.mount[i] = what === "all" ? 0 : v & MOUNT_WIRE;
+    const item = DEFS[dev].item;
+    if (refund && item) g.inv[item] = (g.inv[item] ?? 0) + 1;
+    if (dev === T.LAMP) g.dirtyPower = true;
+    if (!quiet) spawnParticles(g, (i % g.W) + 0.5, Math.floor(i / g.W) + 0.5, 3, "dust");
+  }
+  if ((what === "wire" || what === "all") && mountHasWire(v)) {
+    g.mount[i] = what === "all" ? 0 : mountDev(v);
+    if (refund) g.inv.wire = (g.inv.wire ?? 0) + 1;
+    g.dirtyPower = true;
+    if (!quiet) spawnParticles(g, (i % g.W) + 0.5, Math.floor(i / g.W) + 0.5, 3, "dust");
+  }
+}
+
+// крепёж теряет опору: лампа/аптечка/радио падают, кабель висит сам
+function mountFallCheck(g: Game, x: number, y: number) {
+  for (const [cx, cy] of [[x, y], [x - 1, y], [x + 1, y], [x, y - 1], [x, y + 1]] as const) {
+    if (cx < 0 || cy < 0 || cx >= g.W || cy >= g.H) continue;
+    const i = idxOf(cx, cy);
+    const v = g.mount[i];
+    const mid = mountDev(v);
+    if (!mid || mid === T.WIRE) continue;
+    let attach = false;
+    for (const [dx, dy] of [[1, 0], [-1, 0], [0, 1], [0, -1]] as const) {
+      const nx = cx + dx, ny = cy + dy;
+      if (nx < 0 || ny < 0 || nx >= g.W || ny >= g.H) continue;
+      const ni = idxOf(nx, ny);
+      if (isSolid(g, ni) || mountHasWire(g.mount[ni]) || g.tiles[ni] === T.WIRE) { attach = true; break; }
+    }
+    if (attach) continue;
+    g.mount[i] = v & MOUNT_WIRE; // кабель остаётся, устройство падает
+    if (mid === T.LAMP) {
+      pushMsg(g, "Лампа сорвалась и разбилась.", "warn");
+      g.dirtyPower = true;
+    } else {
+      const item = DEFS[mid].item;
+      if (item) g.inv[item] = (g.inv[item] ?? 0) + 1;
+      pushMsg(g, `${DEFS[mid].name} потеряла опору и упала — подобрано.`, "info");
+    }
+    spawnParticles(g, cx + 0.5, cy + 0.5, 3, "dust");
+  }
+}
+
+// подсказка о нагрузке для курсора
+export function loadProbe(g: Game): { text: string; bad: boolean } | null {
+  const item = g.sel as ItemId;
+  const def = ITEMS[item];
+  if (!def?.place || def.mount) return null;
+  const d = DEFS[def.place];
+  if (!STRUCT_IDS.has(def.place)) return null;
+  const wx = g.input.wx, wy = g.input.wy;
+  if (wx === undefined || wy === undefined) return null;
+  const plan = supportCheck(g, Math.floor(wx), Math.floor(wy), d.name, d.mass || 0, d.cap ?? 0, d.span ?? 0);
+  if (!plan.ok) return { text: plan.why, bad: true };
+  return { text: `вес ${fmtWeight(d.mass ?? 0)} · пролёт до ${d.span ?? 0} м`, bad: false };
 }
 
 // ---------- установка блоков ----------
@@ -366,22 +602,52 @@ export function canPlaceAt(g: Game, wx: number, wy: number): { ok: boolean; why:
   if (distToPlayer(g, wx + 0.5, wy + 0.5) > REACH) return { ok: false, why: "далеко" };
   const i = idxOf(x, y);
   const cur = g.tiles[i];
-  if (cur !== T.AIR && cur !== T.LEAF) return { ok: false, why: "занято" };
-  if (g.water[i]) return { ok: false, why: "вода" };
   const item = g.sel as ItemId;
   const def = ITEMS[item];
   if (!def?.place) return { ok: false, why: "" };
   if ((g.inv[item] ?? 0) <= 0) return { ok: false, why: "нет материала" };
+
+  // крепёж: кабель/лампа/аптечка/радио — на стену, потолок или кабель
+  if (def.mount) {
+    if (g.water[i]) return { ok: false, why: "вода" };
+    const v = g.mount[i];
+    if (def.place === T.WIRE && mountHasWire(v)) return { ok: false, why: "кабель уже проведён" };
+    if (def.place !== T.WIRE && mountDev(v) === def.place) return { ok: false, why: "уже установлено" };
+    if (def.place !== T.WIRE && mountDev(v) !== 0) return { ok: false, why: "здесь уже закреплено другое" };
+    if (def.place !== T.WIRE && DEFS[cur].solid) return { ok: false, why: "занято" };
+    let attach = false;
+    for (const [dx, dy] of [[1, 0], [-1, 0], [0, 1], [0, -1]] as const) {
+      const nx = x + dx, ny = y + dy;
+      if (nx < 0 || ny < 0 || nx >= g.W || ny >= g.H) continue;
+      const ni = idxOf(nx, ny);
+      if (isSolid(g, ni)) { attach = true; break; }
+      const nv = g.mount[ni], tid = g.tiles[ni];
+      const conductive = tid === T.WIRE || mountHasWire(nv) || (tid !== T.AIR && DEFS[tid].device) || (mountDev(nv) !== 0 && DEFS[mountDev(nv)].device);
+      if ((def.place === T.WIRE || def.place === T.LAMP) && conductive) { attach = true; break; }
+    }
+    if (!attach)
+      return { ok: false, why: def.place === T.WIRE ? "кабелю нужна стена, потолок или прибор рядом" : "нужна стена, потолок или кабель рядом" };
+    return { ok: true, why: "" };
+  }
+
+  if (cur !== T.AIR && cur !== T.LEAF) return { ok: false, why: "занято" };
+  if (g.water[i]) return { ok: false, why: "вода" };
   const placeId = def.place;
   if ((placeId === T.DOOR || placeId === T.STEELDOOR) && tileAt(g, x, y - 1) !== T.AIR)
     return { ok: false, why: "нужно 2 м высоты" };
   if (placeId === T.SOLAR && !isSky(g, x, y))
     return { ok: false, why: "панели нужно открытое небо" };
+  const d = DEFS[placeId];
+  if (STRUCT_IDS.has(placeId)) {
+    const plan = supportCheck(g, x, y, d.name, d.mass || 0, d.cap ?? 0, d.span ?? 0);
+    if (!plan.ok) return { ok: false, why: plan.why };
+    return { ok: true, why: "" };
+  }
   let support = false;
   const nb = [idxOf(x - 1, y), idxOf(x + 1, y), idxOf(x, y - 1), idxOf(x, y + 1)];
   for (const n of nb) {
     const t = g.tiles[n];
-    if (isSolid(g, n) || t === T.LADDER || t === T.WIRE || (t !== T.AIR && DEFS[t].device)) support = true;
+    if (isSolid(g, n) || t === T.LADDER || (t !== T.AIR && DEFS[t].device) || g.mount[n]) support = true;
   }
   if (placeId === T.LADDER) support = true;
   if (!support) return { ok: false, why: "нет опоры рядом" };
@@ -397,8 +663,43 @@ export function placeAt(g: Game, wx: number, wy: number): boolean {
   }
   const x = Math.floor(wx), y = Math.floor(wy);
   const item = g.sel as ItemId;
-  const placeId = ITEMS[item].place!;
-  const i = idxOf(x, y);
+  const def = ITEMS[item];
+  const placeId = def.place!;
+
+  // крепёж идёт в монтажный слой
+  if (def.mount) {
+    const mi = idxOf(x, y);
+    if (placeId === T.WIRE) g.mount[mi] |= MOUNT_WIRE;
+    else g.mount[mi] = (g.mount[mi] & MOUNT_WIRE) | placeId;
+    g.inv[item] = (g.inv[item] ?? 0) - 1;
+    g.dirtyPower = true;
+    g.stats.placed++;
+    return true;
+  }
+
+  const d = DEFS[placeId];
+  let ty = y;
+  if (STRUCT_IDS.has(placeId)) {
+    const plan = supportCheck(g, x, y, d.name, d.mass || 0, d.cap ?? 0, d.span ?? 0);
+    if (!plan.ok) { pushMsg(g, `Нельзя поставить: ${plan.why}.`, "warn"); return false; }
+    if (plan.crush.length) {
+      const counts = new Map<string, number>();
+      for (const ci of plan.crush) {
+        const cid = g.tiles[ci];
+        if (cid === T.AIR) continue;
+        const nm = DEFS[cid].name.toLowerCase();
+        counts.set(nm, (counts.get(nm) ?? 0) + 1);
+        breakTile(g, ci, cid === T.TREE, true);
+      }
+      if (counts.size)
+        pushMsg(g, `Опора не выдержала ${fmtWeight(d.mass ?? 0)} ${d.name.toLowerCase()}а — проломились: ${[...counts].map(([nm, n]) => n > 1 ? `${nm} ×${n}` : nm).join(", ")}.`, "bad");
+    }
+    ty = plan.landY;
+    if (ty !== y)
+      pushMsg(g, `${d.name} упал на ${ty - y} м и лёг ниже — опора не выдержала.`, "bad");
+  }
+
+  const i = idxOf(x, ty);
   g.tiles[i] = placeId;
   g.hpArr[i] = DEFS[placeId].hp;
   g.inv[item] = (g.inv[item] ?? 0) - 1;
@@ -408,13 +709,25 @@ export function placeAt(g: Game, wx: number, wy: number): boolean {
   if (placeId === T.GENERATOR) { m.fuel = 0; m.on = false; }
   if (placeId === T.STOVE || placeId === T.CAMPFIRE) m.on = true;
   if (placeId === T.DOOR || placeId === T.STEELDOOR) {
-    m.open = false; m.top = idxOf(x, y - 1);
+    m.open = false; m.top = idxOf(x, ty - 1);
     g.tiles[m.top] = placeId;
     g.hpArr[m.top] = DEFS[placeId].hp;
     g.meta.set(m.top, { pair: i });
+    g.placed.add(m.top);
   }
   if (placeId === T.HATCH) m.open = false;
   if (DEFS[placeId].device) g.meta.set(i, m);
+  // кладка в клетку с крепежом — кабель/лампа демонтируются
+  if (g.mount[i]) {
+    const v = g.mount[i];
+    const names: string[] = [];
+    const dev = mountDev(v);
+    if (dev) names.push(DEFS[dev].name.toLowerCase());
+    if (mountHasWire(v)) names.push("кабель");
+    removeMount(g, i, true, "all", true);
+    pushMsg(g, `Снято перед кладкой: ${names.join(", ")}.`, "info");
+  }
+  g.placed.add(i);
   recomputeColumn(g, x);
   g.dirtySeal = true; g.dirtyPower = true;
   g.stats.placed++;
@@ -431,7 +744,7 @@ export function nearestDevice(g: Game): { i: number; kind: string; d: number } |
       const x = cx + dx, y = cy + dy;
       if (x < 0 || y < 0 || x >= g.W || y >= g.H) continue;
       const i = idxOf(x, y);
-      const dev = DEFS[g.tiles[i]].device;
+      const dev = DEFS[g.tiles[i]].device || DEFS[mountDev(g.mount[i])]?.device;
       if (!dev) continue;
       const d = Math.hypot(x + 0.5 - p.x, y + 0.5 - (p.y - 0.9));
       if (d < 2.8 && (!best || d < best.d)) best = { i, kind: dev, d };
@@ -742,6 +1055,7 @@ function powerScan(g: Game) {
   g.powered.clear();
   const conduct = (id: number) =>
     id === T.WIRE || id === T.GENERATOR || id === T.SOLAR || id === T.LAMP || id === T.HEATER || id === T.FILTER;
+  const conductCell = (i: number) => conduct(g.tiles[i]) || conduct(mountDev(g.mount[i])) || mountHasWire(g.mount[i]);
   for (const [i, m] of g.meta) {
     const id = g.tiles[i];
     const isSrc =
@@ -758,7 +1072,7 @@ function powerScan(g: Game) {
         const ny = y + (k === 2 ? -1 : k === 3 ? 1 : 0);
         if (nx < 0 || ny < 0 || nx >= g.W || ny >= g.H) continue;
         const n = idxOf(nx, ny);
-        if (g.powered.has(n) || !conduct(g.tiles[n])) continue;
+        if (g.powered.has(n) || !conductCell(n)) continue;
         g.powered.add(n);
         q.push(n);
       }
@@ -1234,7 +1548,8 @@ function stepPhysics(g: Game, dt: number) {
       if (Math.random() < dt * 6)
         spawnParticles(g, (g.dig.idx % g.W) + 0.5, Math.floor(g.dig.idx / g.W) + 0.5, 1, "dust");
       if (g.dig.t >= g.dig.need) {
-        breakTile(g, g.dig.idx, true);
+        if (g.dig.mount) removeMount(g, g.dig.idx, true, g.dig.mountWire ? "wire" : "dev");
+        else breakTile(g, g.dig.idx, true);
         g.dig = null;
       }
     }
@@ -1329,6 +1644,7 @@ export function placeDev(g: Game, x: number, y: number, id: number): void {
   const i = idxOf(x, y);
   g.tiles[i] = id;
   g.hpArr[i] = DEFS[id].hp;
+  g.mount[i] = 0;
   if (id === T.AIR) { g.meta.delete(i); g.water[i] = 0; }
   const m: DeviceMeta = {};
   if (id === T.WATERTANK) m.water = 45;
@@ -1340,9 +1656,11 @@ export function placeDev(g: Game, x: number, y: number, id: number): void {
     g.tiles[m.top] = id;
     g.hpArr[m.top] = DEFS[id].hp;
     g.meta.set(m.top, { pair: i });
+    g.placed.add(m.top);
   }
   if (id === T.HATCH) m.open = false;
   if (DEFS[id].device) g.meta.set(i, m);
+  g.placed.add(i);
   recomputeColumn(g, x);
   g.dirtySeal = true; g.dirtyPower = true;
 }

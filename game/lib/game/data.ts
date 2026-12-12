@@ -57,6 +57,9 @@ export interface TileDef {
   device?: string;
   item?: string; // что падает в инвентарь при разрушении
   desc?: string;
+  mass?: number; // кг на блок 1 м³ (реальный вес)
+  cap?: number; // несущая способность: сколько кг держит на себе (Infinity — грунт/порода)
+  span?: number; // макс. вылет без опоры снизу, клеток (0 — только под опорой)
 }
 
 const t = (
@@ -68,42 +71,45 @@ const t = (
   transparent: false,
   airtight: true,
   shield: 0,
+  mass: 0,
+  cap: 0,
+  span: 0,
   ...o,
 });
 
 export const DEFS: Record<number, TileDef> = {};
 DEFS[T.AIR] = t("Воздух", { hp: 0, dig: 0, solid: false, transparent: true, airtight: false });
-DEFS[T.GRASS] = t("Дёрн", { hp: 18, dig: 0.9, shield: 0.8, transparent: false, item: "dirt" });
-DEFS[T.DIRT] = t("Земля", { hp: 20, dig: 1.0, shield: 0.8, item: "dirt" });
-DEFS[T.STONE] = t("Камень", { hp: 60, dig: 3.0, shield: 1.2, item: "stone" });
-DEFS[T.BEDROCK] = t("Скальное основание", { hp: 9e9, dig: 9e9 });
+DEFS[T.GRASS] = t("Дёрн", { hp: 18, dig: 0.9, shield: 0.8, transparent: false, item: "dirt", mass: 1500, cap: Infinity, span: 0 });
+DEFS[T.DIRT] = t("Земля", { hp: 20, dig: 1.0, shield: 0.8, item: "dirt", mass: 1650, cap: Infinity, span: 0 });
+DEFS[T.STONE] = t("Камень", { hp: 60, dig: 3.0, shield: 1.2, item: "stone", mass: 2600, cap: Infinity, span: 0 });
+DEFS[T.BEDROCK] = t("Скальное основание", { hp: 9e9, dig: 9e9, mass: 1e9, cap: Infinity, span: 0 });
 DEFS[T.WATER] = t("Вода", { hp: 0, dig: 0, solid: false, transparent: true, airtight: false });
-DEFS[T.TREE] = t("Ствол дерева", { hp: 26, dig: 1.4, airtight: false, shield: 0.3, item: "wood", transparent: false });
-DEFS[T.LEAF] = t("Листва", { hp: 6, dig: 0.3, solid: false, transparent: true, airtight: false, item: "wood" });
-DEFS[T.PLANKS] = t("Дощатая стена", { hp: 34, dig: 1.0, shield: 0.3, item: "planks" });
-DEFS[T.BRICK] = t("Кирпичная кладка", { hp: 70, dig: 1.9, shield: 1.0, item: "brick" });
-DEFS[T.CONCRETE] = t("Бетон", { hp: 120, dig: 3.4, shield: 1.7, item: "concrete" });
-DEFS[T.STEEL] = t("Стальной лист", { hp: 240, dig: 4.6, shield: 2.2, item: "steel" });
-DEFS[T.LEAD] = t("Свинцовая защита", { hp: 160, dig: 4.2, shield: 4.0, item: "lead" });
-DEFS[T.GLASS] = t("Бронестекло", { hp: 40, dig: 1.2, transparent: true, shield: 0.1, item: "glass" });
-DEFS[T.STONEBLOCK] = t("Каменная кладка", { hp: 80, dig: 2.6, shield: 1.2, item: "stoneblock" });
-DEFS[T.LADDER] = t("Лестница", { hp: 12, dig: 0.5, solid: false, transparent: true, airtight: false, climb: true, item: "ladder" });
-DEFS[T.WIRE] = t("Электрокабель", { hp: 8, dig: 0.3, solid: false, transparent: true, airtight: false, item: "wire" });
-DEFS[T.DOOR] = t("Дверь деревянная", { hp: 55, dig: 1.2, shield: 0.3, item: "door", device: "door" });
-DEFS[T.STEELDOOR] = t("Дверь стальная", { hp: 200, dig: 2.8, shield: 1.6, item: "steeldoor", device: "door" });
-DEFS[T.HATCH] = t("Герметичный люк", { hp: 380, dig: 3.2, shield: 2.5, item: "hatch", device: "hatch" });
-DEFS[T.LAMP] = t("Лампа", { hp: 14, dig: 0.4, solid: false, transparent: true, airtight: false, item: "lamp", device: "lamp" });
-DEFS[T.HEATER] = t("Обогреватель", { hp: 40, dig: 0.9, solid: false, transparent: true, airtight: false, item: "heater", device: "heater" });
-DEFS[T.FILTER] = t("Вентиляционный фильтр", { hp: 70, dig: 1.6, solid: false, transparent: true, airtight: false, item: "filter", device: "filter" });
-DEFS[T.GENERATOR] = t("Дизель-генератор", { hp: 120, dig: 2.0, solid: false, transparent: true, airtight: false, item: "generator", device: "generator" });
-DEFS[T.SOLAR] = t("Солнечная панель", { hp: 60, dig: 1.4, solid: false, transparent: true, airtight: false, item: "solar", device: "solar" });
-DEFS[T.WATERTANK] = t("Цистерна воды", { hp: 80, dig: 1.5, solid: false, transparent: true, airtight: false, item: "watertank", device: "watertank" });
-DEFS[T.FOODCRATE] = t("Ящик с провизией", { hp: 50, dig: 1.1, solid: false, transparent: true, airtight: false, item: "foodcrate", device: "foodcrate" });
-DEFS[T.BED] = t("Кровать", { hp: 30, dig: 0.8, solid: false, transparent: true, airtight: false, item: "bed", device: "bed" });
-DEFS[T.MEDBOX] = t("Аптечка", { hp: 20, dig: 0.5, solid: false, transparent: true, airtight: false, item: "medkit", device: "medbox" });
-DEFS[T.RADIO] = t("Радиостанция", { hp: 25, dig: 0.6, solid: false, transparent: true, airtight: false, item: "radio", device: "radio" });
-DEFS[T.CAMPFIRE] = t("Костёр", { hp: 10, dig: 0.4, solid: false, transparent: true, airtight: false, item: "campfire", device: "campfire" });
-DEFS[T.STOVE] = t("Дровяная печь", { hp: 90, dig: 1.8, solid: false, transparent: true, airtight: false, item: "stove", device: "stove" });
+DEFS[T.TREE] = t("Ствол дерева", { hp: 26, dig: 1.4, airtight: false, shield: 0.3, item: "wood", transparent: false, mass: 650, cap: 900, span: 0 });
+DEFS[T.LEAF] = t("Листва", { hp: 6, dig: 0.3, solid: false, transparent: true, airtight: false, item: "wood", mass: 40, cap: 0, span: 0 });
+DEFS[T.PLANKS] = t("Дощатая стена", { hp: 34, dig: 1.0, shield: 0.3, item: "planks", mass: 520, cap: 3200, span: 3 });
+DEFS[T.BRICK] = t("Кирпичная кладка", { hp: 70, dig: 1.9, shield: 1.0, item: "brick", mass: 1800, cap: 60000, span: 2 });
+DEFS[T.CONCRETE] = t("Бетон", { hp: 120, dig: 3.4, shield: 1.7, item: "concrete", mass: 2400, cap: 120000, span: 4 });
+DEFS[T.STEEL] = t("Стальной лист", { hp: 240, dig: 4.6, shield: 2.2, item: "steel", mass: 7850, cap: 200000, span: 5 });
+DEFS[T.LEAD] = t("Свинцовая защита", { hp: 160, dig: 4.2, shield: 4.0, item: "lead", mass: 11340, cap: 100000, span: 1 });
+DEFS[T.GLASS] = t("Бронестекло", { hp: 40, dig: 1.2, transparent: true, shield: 0.1, item: "glass", mass: 2500, cap: 800, span: 1 });
+DEFS[T.STONEBLOCK] = t("Каменная кладка", { hp: 80, dig: 2.6, shield: 1.2, item: "stoneblock", mass: 2300, cap: 70000, span: 3 });
+DEFS[T.LADDER] = t("Лестница", { hp: 12, dig: 0.5, solid: false, transparent: true, airtight: false, climb: true, item: "ladder", mass: 15, cap: 0, span: 0 });
+DEFS[T.WIRE] = t("Электрокабель", { hp: 8, dig: 0.3, solid: false, transparent: true, airtight: false, item: "wire", mass: 4, cap: 0, span: 0 });
+DEFS[T.DOOR] = t("Дверь деревянная", { hp: 55, dig: 1.2, shield: 0.3, item: "door", device: "door", mass: 45, cap: 500, span: 0 });
+DEFS[T.STEELDOOR] = t("Дверь стальная", { hp: 200, dig: 2.8, shield: 1.6, item: "steeldoor", device: "door", mass: 120, cap: 4000, span: 0 });
+DEFS[T.HATCH] = t("Герметичный люк", { hp: 380, dig: 3.2, shield: 2.5, item: "hatch", device: "hatch", mass: 300, cap: 8000, span: 0 });
+DEFS[T.LAMP] = t("Лампа", { hp: 14, dig: 0.4, solid: false, transparent: true, airtight: false, item: "lamp", device: "lamp", mass: 2, cap: 0, span: 0 });
+DEFS[T.HEATER] = t("Обогреватель", { hp: 40, dig: 0.9, solid: false, transparent: true, airtight: false, item: "heater", device: "heater", mass: 25, cap: 0, span: 0 });
+DEFS[T.FILTER] = t("Вентиляционный фильтр", { hp: 70, dig: 1.6, solid: false, transparent: true, airtight: false, item: "filter", device: "filter", mass: 120, cap: 0, span: 0 });
+DEFS[T.GENERATOR] = t("Дизель-генератор", { hp: 120, dig: 2.0, solid: false, transparent: true, airtight: false, item: "generator", device: "generator", mass: 320, cap: 0, span: 0 });
+DEFS[T.SOLAR] = t("Солнечная панель", { hp: 60, dig: 1.4, solid: false, transparent: true, airtight: false, item: "solar", device: "solar", mass: 22, cap: 0, span: 0 });
+DEFS[T.WATERTANK] = t("Цистерна воды", { hp: 80, dig: 1.5, solid: false, transparent: true, airtight: false, item: "watertank", device: "watertank", mass: 340, cap: 0, span: 0 });
+DEFS[T.FOODCRATE] = t("Ящик с провизией", { hp: 50, dig: 1.1, solid: false, transparent: true, airtight: false, item: "foodcrate", device: "foodcrate", mass: 60, cap: 0, span: 0 });
+DEFS[T.BED] = t("Кровать", { hp: 30, dig: 0.8, solid: false, transparent: true, airtight: false, item: "bed", device: "bed", mass: 45, cap: 0, span: 0 });
+DEFS[T.MEDBOX] = t("Аптечка", { hp: 20, dig: 0.5, solid: false, transparent: true, airtight: false, item: "medkit", device: "medbox", mass: 8, cap: 0, span: 0 });
+DEFS[T.RADIO] = t("Радиостанция", { hp: 25, dig: 0.6, solid: false, transparent: true, airtight: false, item: "radio", device: "radio", mass: 7, cap: 0, span: 0 });
+DEFS[T.CAMPFIRE] = t("Костёр", { hp: 10, dig: 0.4, solid: false, transparent: true, airtight: false, item: "campfire", device: "campfire", mass: 15, cap: 0, span: 0 });
+DEFS[T.STOVE] = t("Дровяная печь", { hp: 90, dig: 1.8, solid: false, transparent: true, airtight: false, item: "stove", device: "stove", mass: 250, cap: 0, span: 0 });
 
 export const tileName = (id: number): string => DEFS[id]?.name ?? "?";
 
@@ -125,6 +131,8 @@ export interface ItemDef {
   cat: "tool" | "mat" | "door" | "power" | "life" | "weapon" | "misc";
   desc: string;
   unit?: string;
+  vol?: number; // реальный объём единицы, м³
+  mount?: boolean; // крепится к стене/потолку, не занимает клетку
 }
 
 export const ITEMS: Record<ItemId, ItemDef> = {
@@ -143,27 +151,27 @@ export const ITEMS: Record<ItemId, ItemDef> = {
   steel: { id: "steel", name: "Стальной лист", price: 7500, place: T.STEEL, cat: "mat", desc: "Броневая сталь. Не пробить тараном." },
   lead: { id: "lead", name: "Свинцовая плита", price: 14000, place: T.LEAD, cat: "mat", desc: "Лучшая радиационная защита. Обшивка изнутри убежища." },
   glass: { id: "glass", name: "Бронестекло", price: 1500, place: T.GLASS, cat: "mat", desc: "Герметичное окно: пропускает свет, не пропускает воздух." },
-  ladder: { id: "ladder", name: "Лестница (1 м)", price: 150, place: T.LADDER, cat: "mat", desc: "Чтобы выбраться из котлована и спускаться в бункер." },
-  wire: { id: "wire", name: "Кабель (1 м)", price: 120, place: T.WIRE, cat: "power", desc: "Тянется вручную от генератора к потребителям. Ставится по одной клетке." },
+  ladder: { id: "ladder", name: "Лестница (1 м)", price: 150, place: T.LADDER, cat: "mat", vol: 0.02, desc: "Чтобы выбраться из котлована и спускаться в бункер." },
+  wire: { id: "wire", name: "Кабель (1 м)", price: 120, place: T.WIRE, cat: "power", vol: 0.0003, mount: true, desc: "Тянется вручную от генератора к потребителям. Крепится к стенам и потолку, клетки не занимает." },
   // вход
   door: { id: "door", name: "Дверь деревянная", price: 8000, place: T.DOOR, cat: "door", desc: "2 м высотой. Открывается/закрывается клавишей E. Не герметична." },
   steeldoor: { id: "steeldoor", name: "Дверь стальная", price: 45000, place: T.STEELDOOR, cat: "door", desc: "2 м, держит удары толпы. В закрытом виде — почти герметична." },
   hatch: { id: "hatch", name: "Герметичный люк", price: 180000, place: T.HATCH, cat: "door", desc: "Бункерный люк с уплотнителем. Полная герметизация входа." },
   // электрика
-  lamp: { id: "lamp", name: "Лампа", price: 2500, place: T.LAMP, cat: "power", desc: "Светит радиус 6 м. Нужен кабель от источника." },
-  heater: { id: "heater", name: "Электрообогреватель", price: 35000, place: T.HEATER, cat: "power", desc: "Греет комнату до +22°C. Питание обязательно." },
-  filter: { id: "filter", name: "Фильтр вентиляции", price: 220000, place: T.FILTER, cat: "power", desc: "Очищает воздух в герметичной комнате: радиация, газ, зараза. Питание обязательно." },
-  generator: { id: "generator", name: "Дизель-генератор", price: 120000, place: T.GENERATOR, cat: "power", desc: "5 кВт. Расход: 1 канистра топлива в 5 дней. Заправка — E рядом." },
-  solar: { id: "solar", name: "Солнечная панель", price: 240000, place: T.SOLAR, cat: "power", desc: "Днём даёт питание без топлива. На поверхности. Зимой/в пепле — в 3 раза слабее." },
+  lamp: { id: "lamp", name: "Лампа", price: 2500, place: T.LAMP, cat: "power", vol: 0.01, mount: true, desc: "Светит радиус 6 м. Вешается на потолок/стену или на кабель. Нужен кабель от источника." },
+  heater: { id: "heater", name: "Электрообогреватель", price: 35000, place: T.HEATER, cat: "power", vol: 0.03, desc: "Греет комнату до +22°C. Питание обязательно." },
+  filter: { id: "filter", name: "Фильтр вентиляции", price: 220000, place: T.FILTER, cat: "power", vol: 0.15, desc: "Очищает воздух в герметичной комнате: радиация, газ, зараза. Питание обязательно." },
+  generator: { id: "generator", name: "Дизель-генератор", price: 120000, place: T.GENERATOR, cat: "power", vol: 0.65, desc: "5 кВт. Расход: 1 канистра топлива в 5 дней. Заправка — E рядом." },
+  solar: { id: "solar", name: "Солнечная панель", price: 240000, place: T.SOLAR, cat: "power", vol: 0.02, desc: "Днём даёт питание без топлива. На поверхности. Зимой/в пепле — в 3 раза слабее." },
   fuel: { id: "fuel", name: "Канистра топлива (5 дн.)", price: 4500, place: undefined, cat: "power", desc: "Дизтопливо для генератора." },
   // жизнеобеспечение
-  watertank: { id: "watertank", name: "Цистерна воды (45 л)", price: 45000, place: T.WATERTANK, cat: "life", desc: "Запас воды. Пить можно рядом (6 м). 45 литров ≈ 15 дней." },
-  foodcrate: { id: "foodcrate", name: "Ящик провизии (25 сут.)", price: 15000, place: T.FOODCRATE, cat: "life", desc: "Консервы и крупы. Есть можно рядом (6 м)." },
-  bed: { id: "bed", name: "Кровать", price: 25000, place: T.BED, cat: "life", desc: "Сон до утра (быстрая перемотка ночи) и отдых." },
-  medkit: { id: "medkit", name: "Аптечка", price: 6500, place: T.MEDBOX, cat: "life", desc: "+40 ОЗ и лечение болезни. Применяется автоматически." },
-  radio: { id: "radio", name: "Радиостанция", price: 12000, place: T.RADIO, cat: "life", desc: "Предупреждает о налётах, метеорах и мародёрах заранее." },
-  campfire: { id: "campfire", name: "Костёр", price: 800, place: T.CAMPFIRE, cat: "life", desc: "Греет радиус 5 м. Жжёт дрова (1 шт/день). Дрова — рубите деревья." },
-  stove: { id: "stove", name: "Дровяная печь", price: 22000, place: T.STOVE, cat: "life", desc: "Греет комнату как обогреватель, топится дровами (2 шт/день)." },
+  watertank: { id: "watertank", name: "Цистерна воды (45 л)", price: 45000, place: T.WATERTANK, cat: "life", vol: 0.3, desc: "Запас воды. Пить можно рядом (6 м). 45 литров ≈ 15 дней." },
+  foodcrate: { id: "foodcrate", name: "Ящик провизии (25 сут.)", price: 15000, place: T.FOODCRATE, cat: "life", vol: 0.15, desc: "Консервы и крупы. Есть можно рядом (6 м)." },
+  bed: { id: "bed", name: "Кровать", price: 25000, place: T.BED, cat: "life", vol: 0.35, desc: "Сон до утра (быстрая перемотка ночи) и отдых." },
+  medkit: { id: "medkit", name: "Аптечка", price: 6500, place: T.MEDBOX, cat: "life", vol: 0.006, mount: true, desc: "+40 ОЗ и лечение болезни. Вешается на стену, применяется автоматически." },
+  radio: { id: "radio", name: "Радиостанция", price: 12000, place: T.RADIO, cat: "life", vol: 0.015, mount: true, desc: "Предупреждает о налётах, метеорах и мародёрах заранее. Ставится на полку или крепится к стене." },
+  campfire: { id: "campfire", name: "Костёр", price: 800, place: T.CAMPFIRE, cat: "life", vol: 0.01, desc: "Греет радиус 5 м. Жжёт дрова (1 шт/день). Дрова — рубите деревья." },
+  stove: { id: "stove", name: "Дровяная печь", price: 22000, place: T.STOVE, cat: "life", vol: 0.3, desc: "Греет комнату как обогреватель, топится дровами (2 шт/день)." },
   wood: { id: "wood", name: "Дрова", price: 0, cat: "misc", desc: "Топливо для костра и печи. Рубится топором." },
 };
 
@@ -504,3 +512,34 @@ export const MONEY_SOURCES = [
 
 export const fmtMoney = (n: number): string =>
   Math.round(n).toLocaleString("ru-RU");
+
+// ---------- реальные физические характеристики ----------
+export const fmtWeight = (kg: number): string =>
+  kg >= 1000 ? `${(kg / 1000).toFixed(kg % 1000 === 0 ? 0 : 1).replace(".", ",")} т` : `${kg} кг`;
+
+export const fmtVol = (m3: number): string =>
+  m3 >= 1 ? `${m3} м³` : m3 >= 0.01 ? `${Math.round(m3 * 1000)} л` : `${Math.round(m3 * 1000000)} см³`;
+
+// строка с массой/пролётом/объёмом для подсказок
+export function specLine(id: ItemId): string {
+  const it = ITEMS[id];
+  if (!it) return "";
+  const parts: string[] = [];
+  if (it.place) {
+    const d = DEFS[it.place];
+    if (d?.mass && d.mass < 1e8) parts.push(`вес ${fmtWeight(d.mass)}/блок`);
+    if (d?.cap && d.cap < 1e8) parts.push(`несёт до ${fmtWeight(d.cap)}`);
+    if (d?.span) parts.push(`пролёт до ${d.span} м`);
+  }
+  if (it.vol) parts.push(`объём ${fmtVol(it.vol)}`);
+  return parts.join(" · ");
+}
+
+// конструкционные материалы (участвуют в расчёте нагрузки)
+export const STRUCT_IDS = new Set<number>([
+  T.PLANKS, T.BRICK, T.CONCRETE, T.STEEL, T.LEAD, T.GLASS, T.STONEBLOCK,
+  T.DIRT, T.GRASS, T.DOOR, T.STEELDOOR, T.HATCH,
+]);
+
+// хрупкие опоры: под перегрузкой проламываются, а не отказывают
+export const FRANGIBLE = new Set<number>([T.TREE, T.LEAF, T.PLANKS, T.GLASS, T.DOOR]);

@@ -2,12 +2,12 @@
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import {
-  buy, canSleep, clamp, createGame, frameUpdate, interact, priceOf, placeAt,
-  placeDev, shootOnce, stockTotals,
+  buy, canPlaceAt, canSleep, clamp, createGame, frameUpdate, interact, placeAt, placeDev,
+  priceOf, shootOnce, startDig, stockTotals,
 } from "@/lib/game/engine";
 import { T, TILE } from "@/lib/game/data";
 import type { Game } from "@/lib/game/engine";
-import { CAT_LABEL, DIFF_LABEL, DISASTERS as DISASTERS_ARR, fmtMoney, ITEMS, PREP_DAYS } from "@/lib/game/data";
+import { CAT_LABEL, DIFF_LABEL, DISASTERS as DISASTERS_ARR, fmtMoney, ITEMS, PREP_DAYS, specLine } from "@/lib/game/data";
 import type { ItemId } from "@/lib/game/data";
 import { draw } from "@/lib/game/render";
 
@@ -111,7 +111,7 @@ export default function Game() {
       if (!g) return;
       g.input.digMode = digModeRef.current;
       (window as unknown as Record<string, unknown>).__g = g;
-      (window as unknown as Record<string, unknown>).__dev = { placeDev, tileAt: (x: number, y: number) => g.tiles[y * g.W + x], T, DISASTERS: DISASTERS_ARR };
+      (window as unknown as Record<string, unknown>).__dev = { placeDev, tileAt: (x: number, y: number) => g.tiles[y * g.W + x], T, DISASTERS: DISASTERS_ARR, placeAt, canPlaceAt, startDig };
       const dt = Math.min(80, now - (lastRef.current || now));
       lastRef.current = now;
       const frozen = pausedRef.current || shopRef.current;
@@ -333,6 +333,8 @@ export default function Game() {
             <div className="rule"><span className="rule-ico">III</span><span><b>Реальные цены в ₽</b>: от кирпича за 1 200 до бункерного люка за 180 000. Капитал случайный — от 900 тысяч до 2,6 млн.</span></div>
             <div className="rule"><span className="rule-ico">IV</span><span><b>Проводка вручную</b>: кабель от генератора тянется по клеткам к лампам, фильтру и обогревателю. Нет контакта — нет света.</span></div>
             <div className="rule"><span className="rule-ico">V</span><span><b>Крышу можно не делать</b>. Радиация, газ, вода и гости найдут щель. Герметичность решает.</span></div>
+            <div className="rule"><span className="rule-ico">VI</span><span><b>Физика стройки</b>: у материалов реальный вес и предел прочности. Кубометры бетона проломят ствол дерева, слабую опору и подвес из досок. Сломаете стену — рухнет всё, что висело на ней.</span></div>
+            <div className="rule"><span className="rule-ico">VII</span><span><b>Настоящие размеры</b>: кабель, лампа, аптечка и радио крепятся к стенам и потолку — они не занимают целый кубометр комнаты.</span></div>
           </div>
           <div className="controls-hint">
             <span>Фантомная камера: A/D/W/S — полёт</span><span>ЛКМ — копать/ставить/стрелять</span>
@@ -465,18 +467,21 @@ export default function Game() {
 
       {/* хотбар */}
       <div className="hotbar">
-        {hot.map((id, n) => (
+        {hot.map((id, n) => {
+          const spec = specLine(id as ItemId);
+          return (
           <button
             key={id}
             className={`slot ${g.sel === id ? "sel" : ""}`}
             onClick={() => { g.sel = id; bump(); }}
-            title={ITEMS[id as ItemId]?.desc ?? "Рука: осмотр. ПКМ/E — двери и устройства"}
+            title={`${(ITEMS[id as ItemId]?.desc ?? "Рука: осмотр. ПКМ/E — двери и устройства").replace(/\.$/, "")}${spec ? ` · ${spec}` : ""}`}
           >
             <span className="slot-key">{n < 9 ? n + 1 : ""}</span>
             <span className="slot-name">{slotLabel(id)}</span>
             <span className="slot-count">{id === "shotgun" ? `×${g.inv.ammo ?? 0}` : `×${g.inv[id] ?? 0}`}</span>
           </button>
-        ))}
+          );
+        })}
       </div>
 
       {/* кнопки управления */}
@@ -528,7 +533,7 @@ export default function Game() {
                   <div key={id} className={`shop-item ${afford ? "" : "poor"}`}>
                     <div className="shop-item-info">
                       <div className="shop-item-name">{ITEMS[id].name}{(g.inv[id] ?? 0) > 0 ? ` · есть ${g.inv[id]}` : ""}</div>
-                      <div className="shop-item-desc">{ITEMS[id].desc}</div>
+                      <div className="shop-item-desc">{ITEMS[id].desc.replace(/\.$/, "")}{specLine(id) ? ` · ${specLine(id)}` : ""}</div>
                     </div>
                     <div className="shop-item-buy">
                       <div className="shop-item-price">{fmtMoney(price)} ₽</div>
@@ -561,6 +566,14 @@ export default function Game() {
                 Дверь ставится на 2 м высоты, открывается на E. Люк — полная герметичность.<br />
                 Камень из выработанной породы — бесплатный стройматериал.<br />
                 Фантом внутри сплошной породы беззащитен — живите в выкопанном воздухе.</div>
+              <div><b>Нагрузка и размеры</b><br />
+                У материалов реальный вес: бетон — 2,4 т/блок, сталь — 7,85 т, свинец — 11,3 т.<br />
+                Дерево и стекло несут мало: кубометр бетона проломит ствол дерева или дощатую опору — блок упадёт ниже.<br />
+                Перекрытие держит пролёт: доски — до 3 м, кирпич — 2 м, бетон — 4 м, сталь — 5 м.<br />
+                Сломайте опору — всё, что висело в воздухе, рухнет (материалы теряются).<br />
+                Земля сыпучая: её нельзя ставить в воздухе, только под опорой или под потолок.<br />
+                Кабель, лампа, аптечка и радио крепятся к стенам/потолку и не занимают целый кубометр.<br />
+                Сломаете стену рядом с лампой — она сорвётся и разобьётся.</div>
               <div><b>Электрика</b><br />
                 Генератор или панель → кабель по клеткам → лампа/обогреватель/фильтр.<br />
                 Панель днём и на открытом небе; генератору нужно топливо (заправка — E).<br />
@@ -663,6 +676,7 @@ function deathTitle(cause: string): string {
     "мертвец": "Мертвецы прорвались",
     "машина": "Машина выполнила приказ",
     "мародёр": "Мародёры взяли штурмом",
+    "обвал конструкции": "Постройка похоронила зодчего",
   };
   for (const k of Object.keys(map)) if (cause.includes(k)) return map[k];
   return "Бастион пал";

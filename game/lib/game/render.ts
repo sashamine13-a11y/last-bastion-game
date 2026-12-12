@@ -3,7 +3,7 @@
 // ============================================================
 import { DEFS, T, TILE } from "./data";
 import type { Game } from "./engine";
-import { clamp, daylight, isSolid, doorOpen } from "./engine";
+import { clamp, daylight, isSolid, doorOpen, loadProbe, mountDevOf, mountHasWireOf } from "./engine";
 
 const POWER_TILES = new Set<number>([T.WIRE, T.GENERATOR, T.SOLAR, T.LAMP, T.HEATER, T.FILTER]);
 
@@ -405,13 +405,14 @@ function drawWires(ctx: CanvasRenderingContext2D, g: Game, x0: number, y0: numbe
   for (let y = y0; y <= y1; y++)
     for (let x = x0; x <= x1; x++) {
       const i = y * g.W + x;
-      if (g.tiles[i] !== T.WIRE) continue;
+      if (g.tiles[i] !== T.WIRE && !mountHasWireOf(g.mount[i])) continue;
       const powered = g.powered.has(i);
       const cx = x * TILE + TILE / 2, cy = y * TILE + TILE / 2;
       const conns: [number, number][] = [];
       const check = (nx: number, ny: number) => {
         if (nx < 0 || ny < 0 || nx >= g.W || ny >= g.H) return;
-        if (POWER_TILES.has(g.tiles[ny * g.W + nx])) conns.push([nx * TILE + TILE / 2, ny * TILE + TILE / 2]);
+        const ni = ny * g.W + nx;
+        if (POWER_TILES.has(g.tiles[ni]) || POWER_TILES.has(mountDevOf(g.mount[ni])) || mountHasWireOf(g.mount[ni])) conns.push([nx * TILE + TILE / 2, ny * TILE + TILE / 2]);
       };
       check(x - 1, y); check(x + 1, y); check(x, y - 1); check(x, y + 1);
       ctx.strokeStyle = powered ? "#ffd54a" : "#5f6672";
@@ -604,6 +605,15 @@ export function draw(ctx: CanvasRenderingContext2D, g: Game, time: number) {
 
   drawWires(ctx, g, x0, y0, x1, y1, time);
 
+  // крепёж (кабель по стенам, лампы, аптечки, радио) — рисуется поверх блоков
+  for (let y = y0; y <= y1; y++)
+    for (let x = x0; x <= x1; x++) {
+      const i = y * g.W + x;
+      const mid = mountDevOf(g.mount[i]);
+      if (!mid || mid === T.WIRE) continue;
+      drawDevice(ctx, g, mid, x, y, i, g.powered.has(i), time);
+    }
+
   // вода
   for (let y = y0; y <= y1; y++)
     for (let x = x0; x <= x1; x++) {
@@ -774,6 +784,9 @@ export function draw(ctx: CanvasRenderingContext2D, g: Game, time: number) {
     if (id === T.CAMPFIRE && g.meta.get(i)?.on) seedL(x, y, 0.95);
     if (id === T.STOVE && g.meta.get(i)?.on) seedL(x, y, 0.75);
   }
+  for (let y = y0; y <= y1; y++)
+    for (let x = x0; x <= x1; x++)
+      if (mountDevOf(g.mount[y * g.W + x]) === T.LAMP) seedL(x, y, 1);
   seedL(Math.floor(p.x), Math.floor(p.y - 1), 0.65);
   for (const pt of g.parts) {
     if (pt.kind === "fire" || pt.kind === "spark" || pt.kind === "flash") seedL(Math.floor(pt.x), Math.floor(pt.y), 0.7);
@@ -863,6 +876,22 @@ export function draw(ctx: CanvasRenderingContext2D, g: Game, time: number) {
       ctx.strokeStyle = ok ? "#7cdc7c" : "#e65a5a";
       ctx.lineWidth = 2;
       ctx.strokeRect(tx, ty, TILE * z, TILE * z);
+      // подсказка о нагрузке/пролёте
+      if (inReach) {
+        const probe = loadProbe(g);
+        if (probe) {
+          ctx.font = "10px monospace";
+          const wtxt = ctx.measureText(probe.text).width + 8;
+          let bx = tx + (TILE * z) / 2 - wtxt / 2;
+          bx = clamp(bx, 2, cw - wtxt - 2);
+          let byy = ty - 16;
+          if (byy < 24) byy = ty + TILE * z + 4;
+          ctx.fillStyle = probe.bad ? "rgba(120,20,20,0.82)" : "rgba(15,25,15,0.78)";
+          ctx.fillRect(bx, byy, wtxt, 14);
+          ctx.fillStyle = probe.bad ? "#ff8a80" : "#c8e6c9";
+          ctx.fillText(probe.text, bx + 4, byy + 10.5);
+        }
+      }
     } else {
       ctx.strokeStyle = inReach ? "rgba(255,255,255,0.75)" : "rgba(255,120,120,0.5)";
       ctx.lineWidth = 1.5;
