@@ -2,10 +2,11 @@
 """Assemble a single-file standalone HTML build of the game."""
 import pathlib
 
-ROOT = pathlib.Path("/home/z/my-project/game")
+ROOT = pathlib.Path(__file__).resolve().parents[1]
 OUT = ROOT / "standalone.html"
-BUNDLE_JS = pathlib.Path("/tmp/standalone/bundle.js").read_text(encoding="utf-8")
-BUNDLE_CSS = pathlib.Path("/tmp/standalone/bundle.css").read_text(encoding="utf-8")
+BUNDLE_DIR = pathlib.Path("/tmp/standalone")
+BUNDLE_JS = (BUNDLE_DIR / "bundle.js").read_text(encoding="utf-8")
+BUNDLE_CSS = (BUNDLE_DIR / "bundle.css").read_text(encoding="utf-8")
 
 html = f"""<!DOCTYPE html>
 <html lang="ru">

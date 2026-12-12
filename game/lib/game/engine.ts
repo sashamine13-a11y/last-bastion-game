@@ -10,7 +10,7 @@ import type { DisasterDef, ItemId } from "./data";
 
 export const DAY_LEN = 90; // секунд на игровые сутки (при скорости 1x)
 const GRAV = 34;
-const JUMP_V = 11.5;
+const JUMP_V = 12.2;
 const REACH = 6.2;
 export { REACH };
 const WALK_V = 4.6; // скорость ходьбы игрока
@@ -97,6 +97,7 @@ export interface Game {
   dirtySeal: boolean;
   dirtyPower: boolean;
   mode: BuildMode; // режим строительства
+  autoJump: boolean;
   route: { x0: number; y0: number; tx: number; ty: number; cells: number[] } | null; // прокладка кабеля/трубы: точка → цель
   layCut: { x: number; y: number; t: number } | null; // место, где кончились деньги на трассе
   dig: { idx: number; t: number; need: number; mount?: boolean; mountWire?: boolean; mountPipe?: boolean } | null;
@@ -107,6 +108,7 @@ export interface Game {
   msgId: number;
   input: {
     l: boolean; r: boolean; u: boolean; d: boolean; uPrev: boolean;
+    jumpBuffer: number; jumpCoyote: number;
     mx: number; my: number; cw: number; ch: number;
     mouseDown: boolean; rDown: boolean;
     wx?: number; wy?: number;
@@ -263,7 +265,7 @@ export function createGame(): Game {
     powered: new Set(), vented: new Set(), roomCells: new Set(),
     sealed: false, filterOk: false,
     dirtySeal: true, dirtyPower: true,
-    mode: "build",
+    mode: "build", autoJump: false,
     route: null,
     layCut: null,
     dig: null,
@@ -271,7 +273,7 @@ export function createGame(): Game {
     cam: { x: 0, y: 0, z: 1.3 },
     shake: 0,
     msgs: [], msgId: 0,
-    input: { l: false, r: false, u: false, d: false, uPrev: false, mx: 0, my: 0, cw: 800, ch: 600, mouseDown: false, rDown: false },
+    input: { l: false, r: false, u: false, d: false, uPrev: false, jumpBuffer: 0, jumpCoyote: 0, mx: 0, my: 0, cw: 800, ch: 600, mouseDown: false, rDown: false },
     timers: { netT: 0, waterT: 0, zombT: 0, meteorT: 0, raidNext: 0, raidWarned: false, robotSquadT: 0, quakeT: 0 },
     radLevel: 0, outTemp: 14,
     sleep: false,
@@ -287,9 +289,9 @@ export function createGame(): Game {
   g.player.y = surfaceY(g, cx) - 2.2;
   g.cam.x = g.player.x; g.cam.y = g.player.y - 1;
   pushMsg(g, `СРОЧНО: ${g.disaster.news[0]}`, "news");
-  pushMsg(g, `Ваш капитал — ${g.money.toLocaleString("ru-RU")} ₽ (${src}).`, "good");
-  pushMsg(g, `До катастрофы ${PREP_DAYS} дней. Стройте убежище! (B — магазин, H — помощь)`, "warn");
-  pushMsg(g, "Режимы стройки: Z СТРОЙ · X КОП · C ЭЛ (кабель) · V ТРУБ (воздуховод).", "info");
+  pushMsg(g, `Ресурсный резерв — ${g.money.toLocaleString("ru-RU")} ₽ (${src}).`, "good");
+  pushMsg(g, `До бедствия ${PREP_DAYS} дней. Возводите убежище! (B — снабжение, H — инструкция)`, "warn");
+  pushMsg(g, "Z — строительство · X — копание. Кабель и воздуховод прокладываются выбранным инструментом.", "info");
   return g;
 }
 
@@ -787,7 +789,7 @@ export function placeAt(g: Game, wx: number, wy: number, force?: ItemId): boolea
   if (placeId === T.FILTER) {
     ventScan(g);
     if (!g.vented.has(i))
-      pushMsg(g, "Фильтр поставлен, но воздуховода нет — проложите трубы (V) до открытого неба, иначе он бесполезен.", "warn");
+      pushMsg(g, "Фильтр установлен, но воздуховода нет — проложите линию до открытого неба, иначе он бесполезен.", "warn");
   }
   // кладка в клетку с крепежом — кабель/труба/лампа демонтируются
   if (g.mount[i]) {
@@ -983,7 +985,7 @@ function collideBody(g: Game, b: Body, w: number, h: number): boolean {
   return false;
 }
 
-function moveBody(g: Game, b: Body, dt: number, wishX: number, wantJump: boolean, w: number, h: number, climbVy?: number | null): { hitWall: boolean; wallIdx: number } {
+function moveBody(g: Game, b: Body, dt: number, wishX: number, wantJump: boolean, w: number, h: number, climbVy?: number | null, coyoteJump = false, autoJump = false): { hitWall: boolean; wallIdx: number } {
   const midI = idxOf(clamp(Math.floor(b.x), 0, g.W - 1), clamp(Math.floor(b.y - h * 0.5), 0, g.H - 1));
   const inWater = g.water[midI] === 1;
   if (climbVy !== undefined && climbVy !== null) {
@@ -994,7 +996,7 @@ function moveBody(g: Game, b: Body, dt: number, wishX: number, wantJump: boolean
   }
   b.vx = wishX;
   b.x += b.vx * dt;
-  let hitWall = false, wallIdx = -1;
+  let hitWall = false, wallIdx = -1, autoJumpBlocked = false;
   if (collideBody(g, b, w, h)) {
     // автошаг на блок высотой 1
     const lifted: Body = { ...b, y: b.y - 1.08 };
@@ -1003,6 +1005,7 @@ function moveBody(g: Game, b: Body, dt: number, wishX: number, wantJump: boolean
     } else {
       b.x -= b.vx * dt;
       hitWall = true;
+      autoJumpBlocked = autoJump && b.onGround && wishX !== 0;
       const fx = clamp(Math.floor(b.x + Math.sign(b.vx || 1) * (w + 0.1)), 0, g.W - 1);
       wallIdx = idxOf(fx, Math.floor(b.y - 0.6));
     }
@@ -1015,7 +1018,10 @@ function moveBody(g: Game, b: Body, dt: number, wishX: number, wantJump: boolean
   } else if (b.vy > 0.1) {
     b.onGround = false;
   }
-  if (wantJump && b.onGround) { b.vy = -JUMP_V * (inWater ? 0.55 : 1); b.onGround = false; }
+  if ((wantJump && (b.onGround || coyoteJump)) || autoJumpBlocked) {
+    b.vy = -JUMP_V * (inWater ? 0.55 : 1);
+    b.onGround = false;
+  }
   if (b.y > g.H + 3) { b.y = 2; b.vy = 0; }
   b.x = clamp(b.x, 1.5, g.W - 1.5);
   b.y = clamp(b.y, 1, g.H - 0.01);
@@ -1542,15 +1548,15 @@ export function routePath(g: Game, x0: number, y0: number, x1: number, y1: numbe
 export function startRoute(g: Game, wx: number, wy: number): boolean {
   const pipe = g.mode === "pipe";
   if (!hasRouteTool(g, pipe)) {
-    pushMsg(g, `Нужен ${pipe ? "трубоукладчик" : "кабелеукладчик"} — купите в магазине (B).`, "warn");
+    pushMsg(g, `Нужен ${pipe ? "трубоукладчик" : "кабелеукладчик"} — получите его в снабжении (B).`, "warn");
     return false;
   }
   const x = Math.floor(wx), y = Math.floor(wy);
   if (x < 0 || y < 0 || x >= g.W || y >= g.H) return false;
   g.route = { x0: x, y0: y, tx: x, ty: y, cells: [] };
   pushMsg(g, pipe
-    ? "Трубоукладчик готов: укажите конечную точку (второй клик). Демонтаж трубы — кирка/лопата, деньги вернутся."
-    : "Кабелеукладчик готов: укажите конечную точку (второй клик). ПКМ — отмена.", "info");
+    ? "Трубоукладчик готов: укажите конечную точку. Демонтаж воздуховода возвращает оплату."
+    : "Кабелеукладчик готов: укажите конечную точку. ПКМ — отмена маршрута.", "info");
   return true;
 }
 
@@ -1873,11 +1879,19 @@ function stepPhysics(g: Game, dt: number) {
     : inWater
       ? (inp.u ? -2.8 : inp.d ? 2.8 : null)
       : null;
-  const wantJump = inp.u && !inp.uPrev && climbVy === null;
+  const jumpPressed = inp.u && !inp.uPrev;
+  if (jumpPressed) inp.jumpBuffer = 0.14;
+  else inp.jumpBuffer = Math.max(0, inp.jumpBuffer - dt);
   inp.uPrev = inp.u;
+  inp.jumpCoyote = p.onGround ? 0.12 : Math.max(0, inp.jumpCoyote - dt);
+  const wantJump = inp.jumpBuffer > 0 && climbVy === null;
   const wasGround = p.onGround;
   const preVy = p.vy;
-  moveBody(g, p, dt, wish, wantJump, 0.36, 1.7, climbVy);
+  moveBody(g, p, dt, wish, wantJump, 0.36, 1.7, climbVy, inp.jumpCoyote > 0, g.autoJump);
+  if (wantJump && p.vy < 0) {
+    inp.jumpBuffer = 0;
+    inp.jumpCoyote = 0;
+  }
   // урон от падения
   if (p.onGround && !wasGround && preVy > 20)
     hurtPlayer(g, (preVy - 20) * 4.5, "падение с высоты");
