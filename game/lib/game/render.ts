@@ -691,35 +691,34 @@ export function draw(ctx: CanvasRenderingContext2D, g: Game, time: number) {
     }
   }
 
-  // игрок
+  // фантомная камера — вместо тела рисуем призрачный маркер в центре обзора
   const p = g.player;
-  drawHuman(ctx, p.x, p.y, p.anim, p.facing, "#e0b088", "#3956a5", "#2e3a52", p.hurtT > 0, (c) => {
-    // инструмент
-    if (g.sel !== "hand" && g.sel !== "shotgun") {
-      c.save();
-      c.translate(p.facing * 6, -14);
-      c.rotate(p.facing * (p.swing > 0 ? -1.1 : 0.3));
-      c.fillStyle = "#8a6238";
-      c.fillRect(0, -1.5, 12, 3);
-      c.fillStyle = g.sel === "jackhammer" ? "#ffb300" : g.sel === "pickaxe" ? "#90a4ae" : g.sel === "axe" ? "#a1887f" : "#cfd8dc";
-      c.fillRect(10, -4, 6, 7);
-      c.restore();
-    }
-    if (g.sel === "shotgun") {
-      c.fillStyle = "#1b1e24";
-      const ang = Math.atan2((g.input.wy ?? p.y) - (p.y - 1), (g.input.wx ?? p.x) - p.x);
-      c.save();
-      c.translate(p.facing * 5, -15);
-      c.rotate(p.facing > 0 ? ang : ang + Math.PI);
-      c.fillRect(0, -1.5, 14, 3);
-      c.fillStyle = "#6d4c41";
-      c.fillRect(0, -1.5, 5, 3.5);
-      c.restore();
-    }
-    // рюкзак
-    c.fillStyle = "#5e4326";
-    c.fillRect(-p.facing * 8 - 2, -19, 4, 9);
-  });
+  {
+    const px = p.x * TILE, py = (p.y - 0.9) * TILE;
+    const pulse = 0.35 + 0.2 * Math.sin(time / 450);
+    const hurt = p.hurtT > 0;
+    ctx.save();
+    ctx.translate(px, py);
+    // внешнее кольцо
+    ctx.strokeStyle = hurt ? `rgba(239,83,80,${pulse + 0.35})` : `rgba(176,224,255,${pulse})`;
+    ctx.lineWidth = 1.6;
+    ctx.beginPath();
+    ctx.arc(0, 0, 9 + 1.5 * Math.sin(time / 450), 0, Math.PI * 2);
+    ctx.stroke();
+    // перекрестие
+    ctx.strokeStyle = hurt ? "rgba(239,83,80,0.85)" : "rgba(176,224,255,0.65)";
+    ctx.lineWidth = 1.2;
+    ctx.beginPath();
+    ctx.moveTo(-4, 0); ctx.lineTo(4, 0);
+    ctx.moveTo(0, -4); ctx.lineTo(0, 4);
+    ctx.stroke();
+    // точка
+    ctx.fillStyle = hurt ? "rgba(239,83,80,0.9)" : "rgba(176,224,255,0.9)";
+    ctx.beginPath();
+    ctx.arc(0, 0, 1.7, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.restore();
+  }
 
   // частицы
   for (const pt of g.parts) {

@@ -11,7 +11,7 @@ html = f"""<!DOCTYPE html>
 <html lang="ru">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no">
 <title>Последний бастион — выживание с видом сбоку</title>
 <meta name="description" content="2D side-view игра: случайная катастрофа, случайный капитал в рублях — копайте, стройте, проводите свет и выживайте.">
 <style>

@@ -251,3 +251,42 @@ html, body {
 ::-webkit-scrollbar { width: 8px; height: 8px; }
 ::-webkit-scrollbar-thumb { background: #2a3446; border-radius: 4px; }
 ::-webkit-scrollbar-track { background: transparent; }
+
+/* ---------- сенсорное управление ---------- */
+.joy {
+  position: absolute; left: 18px; bottom: 18px;
+  width: 132px; height: 132px; border-radius: 50%;
+  background: rgba(16, 22, 32, 0.45); border: 1.5px solid rgba(120, 150, 190, 0.4);
+  touch-action: none; z-index: 30;
+  backdrop-filter: blur(2px);
+}
+.joy-knob {
+  position: absolute; left: 50%; top: 50%;
+  width: 58px; height: 58px; margin: -29px 0 0 -29px;
+  border-radius: 50%;
+  background: rgba(140, 170, 210, 0.35); border: 2px solid rgba(170, 200, 240, 0.55);
+  pointer-events: none;
+  transition: transform 0.06s linear;
+}
+.touch-btns {
+  position: absolute; right: 16px; bottom: 18px;
+  display: flex; flex-direction: column; gap: 10px; z-index: 30;
+}
+.tbtn {
+  width: 62px; height: 62px; border-radius: 50%;
+  background: rgba(16, 22, 32, 0.55); border: 1.5px solid rgba(120, 150, 190, 0.45);
+  color: #cfe0f2; font-size: 21px; font-weight: 700;
+  font-family: var(--font); touch-action: manipulation;
+}
+.tbtn:active { background: rgba(60, 80, 110, 0.65); }
+.tbtn-sm { width: 46px; height: 46px; font-size: 17px; }
+
+@media (max-width: 760px) {
+  .hud-top { right: 96px; }
+  .hud-row { gap: 4px; }
+  .chip { padding: 3px 8px; font-size: 11px; }
+  .hotbar { bottom: 164px; max-width: 98vw; }
+  .msgs { bottom: 240px; max-width: 60vw; }
+  .hud-top .stat-track { width: 64px; }
+  .shop { width: min(380px, calc(100vw - 20px)); }
+}

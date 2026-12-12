@@ -10,9 +10,8 @@ import type { DisasterDef, ItemId } from "./data";
 export const DAY_LEN = 90; // секунд на игровые сутки (при скорости 1x)
 const GRAV = 34;
 const JUMP_V = 11.5;
-const MOVE_V = 4.6;
-const CLIMB_V = 3.4;
-const REACH = 5.2;
+const REACH = 6.2;
+const FLY_V = 10; // скорость фантомной камеры
 
 // ---------- типы ----------
 export interface DeviceMeta {
@@ -697,6 +696,7 @@ export function daylight(g: Game): number {
 function playerShield(g: Game): number {
   const p = g.player;
   const x = clamp(Math.floor(p.x), 0, g.W - 1);
+  if (inSolid(g)) return 0; // фантом внутри породы — защиты нет
   let sum = 0;
   for (let y = Math.floor(p.y - 1.8); y >= 0; y--) {
     const i = idxOf(x, y);
@@ -712,6 +712,7 @@ function sealScan(g: Game) {
   g.roomCells.clear();
   const px = clamp(Math.floor(p.x), 0, g.W - 1);
   const start = idxOf(px, clamp(Math.floor(p.y - 0.9), 0, g.H - 1));
+  if (DEFS[g.tiles[start]].solid) { g.sealed = false; g.filterOk = false; return; }
   const seen = new Set<number>([start]);
   const q: number[] = [start];
   let isSealed = !isSky(g, px, Math.floor(p.y - 0.9));
@@ -954,7 +955,7 @@ function findNearDevice(g: Game, tileId: number, r: number): number | null {
 export function envTemp(g: Game): number {
   const p = g.player;
   const x = clamp(Math.floor(p.x), 0, g.W - 1);
-  const depth = Math.max(0, g.surf[x] - (p.y - 0.9));
+  const depth = inSolid(g) ? 0 : Math.max(0, g.surf[x] - (p.y - 0.9));
   let env = g.outTemp + depth * 0.85 + (g.sealed ? 6 : 0);
   for (const [i, m] of g.meta) {
     const id = g.tiles[i];
@@ -965,6 +966,13 @@ export function envTemp(g: Game): number {
     if (id === T.CAMPFIRE && (m.on ?? false) && dd < 5) env += 16 * (1 - dd / 7);
   }
   return env;
+}
+
+// фантомная камера не имеет тела: внутри сплошной породы нет ни воздуха, ни защиты
+function inSolid(g: Game): boolean {
+  const p = g.player;
+  const i = idxOf(clamp(Math.floor(p.x), 0, g.W - 1), clamp(Math.floor(p.y - 0.9), 0, g.H - 1));
+  return DEFS[g.tiles[i]].solid;
 }
 
 function needsUpdate(g: Game, dt: number) {
@@ -1003,14 +1011,8 @@ function needsUpdate(g: Game, dt: number) {
     pushMsg(g, "Аптечка использована.", "good");
   }
 
-  // дыхание
-  const headI = idxOf(clamp(Math.floor(p.x), 0, g.W - 1), clamp(Math.floor(p.y - 1.6), 0, g.H - 1));
-  if (g.water[headI]) {
-    p.breath -= dt / 8;
-    if (Math.random() < dt * 2)
-      g.parts.push({ x: p.x, y: p.y - 1.6, vx: 0, vy: -1, life: 1, max: 1, kind: "bubble", size: 3 });
-    if (p.breath <= 0) { hurtPlayer(g, 7 * dt * 5, "утонул"); p.breath = 0; }
-  } else p.breath = Math.min(1, p.breath + dt * 0.5);
+  // дыхание — фантом не дышит и не тонет
+  p.breath = 1;
 
   // температура
   const env = envTemp(g);
@@ -1178,19 +1180,16 @@ export function frameUpdate(g: Game, dtReal: number, speed: number) {
   survivalSpawns(g, dt);
 }
 
-function updateCam(g: Game, dt: number) {
+function updateCam(g: Game, _dt: number) {
   const p = g.player;
-  const k = Math.min(1, dt * 6);
-  g.cam.x += (p.x - g.cam.x) * k;
-  g.cam.y += (p.y - 1 - g.cam.y) * k;
   const halfW = g.input.cw / 2 / (TILE * g.cam.z);
   const halfH = g.input.ch / 2 / (TILE * g.cam.z);
   const minX = Math.min(halfW - 2, g.W / 2);
   const maxX = Math.max(g.W - halfW + 2, g.W / 2);
   const minY = Math.min(halfH - 6, g.H / 2);
   const maxY = Math.max(g.H - halfH + 2, g.H / 2);
-  g.cam.x = clamp(g.cam.x, minX, maxX);
-  g.cam.y = clamp(g.cam.y, minY, maxY);
+  g.cam.x = clamp(p.x, minX, maxX);
+  g.cam.y = clamp(p.y - 0.9, minY, maxY);
 }
 
 function stepPhysics(g: Game, dt: number) {
@@ -1210,28 +1209,20 @@ function stepPhysics(g: Game, dt: number) {
   }
   g.outTemp += (tTarget - g.outTemp) * (dt / (1.2 * DAY_LEN));
 
-  // игрок
-  const fx = clamp(Math.floor(p.x), 0, g.W - 1);
-  const feetCell = idxOf(fx, clamp(Math.floor(p.y - 0.4), 0, g.H - 1));
-  const bodyCell = idxOf(fx, clamp(Math.floor(p.y - 1.2), 0, g.H - 1));
-  const onLadder = DEFS[g.tiles[feetCell]].climb || DEFS[g.tiles[bodyCell]].climb;
-  const inWater = g.water[feetCell] === 1 || g.water[bodyCell] === 1;
-
-  let wish = 0;
-  if (inp.l) wish -= MOVE_V * (inWater ? 0.55 : 1);
-  if (inp.r) wish += MOVE_V * (inWater ? 0.55 : 1);
-  if (wish !== 0) p.facing = Math.sign(wish);
-  p.anim += Math.abs(wish) * dt * 2.4;
+  // фантомная камера: свободный полёт, без физики и коллизий
+  let wx = 0, wy = 0;
+  if (inp.l) wx -= FLY_V;
+  if (inp.r) wx += FLY_V;
+  if (inp.u) wy -= FLY_V;
+  if (inp.d) wy += FLY_V;
+  if (wx !== 0 && wy !== 0) { wx *= 0.7071; wy *= 0.7071; }
+  p.x = clamp(p.x + wx * dt, 1.5, g.W - 1.5);
+  p.y = clamp(p.y + wy * dt, 2, g.H - 0.5);
+  if (wx !== 0) p.facing = Math.sign(wx);
+  p.vx = wx; p.vy = wy;
+  p.anim += Math.hypot(wx, wy) * dt * 1.4;
   p.hurtT = Math.max(0, p.hurtT - dt);
   p.swing = Math.max(0, p.swing - dt);
-
-  if (onLadder) {
-    p.vy = inp.u ? -CLIMB_V : inp.d ? CLIMB_V : 0;
-    moveBody(g, p, dt, wish, false, 0.34, 1.72);
-  } else {
-    moveBody(g, p, dt, wish, inp.u && !inWater, 0.34, 1.72);
-    if (inWater && inp.u) p.vy = -2.6;
-  }
 
   // копание
   if (inp.mouseDown && g.sel !== "shotgun" && !ITEMS[g.sel as ItemId]?.place) {

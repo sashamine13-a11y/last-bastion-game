@@ -5,13 +5,18 @@ import {
   buy, canSleep, clamp, createGame, frameUpdate, interact, priceOf, placeAt,
   placeDev, shootOnce, stockTotals,
 } from "@/lib/game/engine";
-import { T } from "@/lib/game/data";
+import { T, TILE } from "@/lib/game/data";
 import type { Game } from "@/lib/game/engine";
 import { CAT_LABEL, DIFF_LABEL, DISASTERS as DISASTERS_ARR, fmtMoney, ITEMS, PREP_DAYS } from "@/lib/game/data";
 import type { ItemId } from "@/lib/game/data";
 import { draw } from "@/lib/game/render";
 
 type Screen = "menu" | "brief" | "game";
+
+const isTouchDevice = () =>
+  typeof window !== "undefined" &&
+  (("ontouchstart" in window) || navigator.maxTouchPoints > 0 ||
+    (typeof matchMedia === "function" && matchMedia("(pointer: coarse)").matches));
 
 const HOT_ORDER: ItemId[] = [
   "pickaxe", "axe", "jackhammer", "shotgun",
@@ -31,6 +36,7 @@ export default function Game() {
   const [paused, setPaused] = useState(false);
   const [speed, setSpeed] = useState(1);
   const [briefMoney, setBriefMoney] = useState(0);
+  const [touchMode] = useState(isTouchDevice);
 
   const gameRef = useRef<Game | null>(null);
   const wrapRef = useRef<HTMLDivElement | null>(null);
@@ -127,13 +133,57 @@ export default function Game() {
       gg.cam.z = clamp(gg.cam.z * (e.deltaY < 0 ? 1.12 : 0.9), 0.45, 1.9);
     };
     canvas.addEventListener("wheel", wheelH, { passive: false });
+
+    // сенсорное управление: тап/удержание по канвасу = копать/ставить/стрелять
+    const touchToWorld = (t: Touch) => {
+      const gg = gameRef.current;
+      if (!gg) return;
+      const r = canvas.getBoundingClientRect();
+      gg.input.mx = t.clientX - r.left;
+      gg.input.my = t.clientY - r.top;
+      gg.input.wx = gg.cam.x + (gg.input.mx - r.width / 2) / (TILE * gg.cam.z);
+      gg.input.wy = gg.cam.y + (gg.input.my - r.height / 2) / (TILE * gg.cam.z);
+    };
+    const onTouchStart = (e: TouchEvent) => {
+      const gg = gameRef.current;
+      if (!gg) return;
+      e.preventDefault();
+      const t = e.changedTouches[0];
+      if (!t) return;
+      touchToWorld(t);
+      if (gg.sel === "shotgun") shootOnce(gg);
+      else if (gg.sel !== "hand" && ITEMS[gg.sel as ItemId]?.place) placeAt(gg, gg.input.wx ?? 0, gg.input.wy ?? 0);
+      gg.input.mouseDown = true;
+      bump();
+    };
+    const onTouchMove = (e: TouchEvent) => {
+      const gg = gameRef.current;
+      if (!gg || !gg.input.mouseDown) return;
+      e.preventDefault();
+      const t = e.changedTouches[0];
+      if (t) touchToWorld(t);
+    };
+    const onTouchEnd = (e: TouchEvent) => {
+      const gg = gameRef.current;
+      if (!gg) return;
+      if (e.touches.length === 0) gg.input.mouseDown = false;
+      else if (e.changedTouches[0]) touchToWorld(e.touches[0]);
+    };
+    canvas.addEventListener("touchstart", onTouchStart, { passive: false });
+    canvas.addEventListener("touchmove", onTouchMove, { passive: false });
+    canvas.addEventListener("touchend", onTouchEnd);
+    canvas.addEventListener("touchcancel", onTouchEnd);
     rafRef.current = requestAnimationFrame(loop);
     const hudTimer = setInterval(bump, 150);
     return () => {
       cancelAnimationFrame(rafRef.current);
+      canvas.removeEventListener("wheel", wheelH);
+      canvas.removeEventListener("touchstart", onTouchStart);
+      canvas.removeEventListener("touchmove", onTouchMove);
+      canvas.removeEventListener("touchend", onTouchEnd);
+      canvas.removeEventListener("touchcancel", onTouchEnd);
       clearInterval(hudTimer);
       ro.disconnect();
-      canvas.removeEventListener("wheel", wheelH);
     };
   }, [screen, bump]);
 
@@ -232,9 +282,9 @@ export default function Game() {
             <div className="rule"><span className="rule-ico">V</span><span><b>Крышу можно не делать</b>. Радиация, газ, вода и гости найдут щель. Герметичность решает.</span></div>
           </div>
           <div className="controls-hint">
-            <span>A/D — ходьба</span><span>W/Space — прыжок</span><span>ЛКМ — копать/ставить/стрелять</span>
+            <span>Фантомная камера: A/D/W/S — полёт</span><span>ЛКМ — копать/ставить/стрелять</span>
             <span>E — двери и устройства</span><span>B — магазин</span><span>1–9 — быстрый выбор</span>
-            <span>Колесо — зум</span><span>H — помощь</span>
+            <span>Колесо — зум</span><span>H — помощь</span><span>На телефоне — джойстик и кнопки</span>
           </div>
           <button className="btn btn-primary btn-big" onClick={newRound}>НОВАЯ ИГРА</button>
         </div>
@@ -299,6 +349,7 @@ export default function Game() {
       <canvas
         ref={canvasRef}
         className="board"
+        style={{ touchAction: "none" }}
         onMouseMove={mousePos}
         onMouseDown={onCanvasDown}
         onMouseUp={onCanvasUp}
@@ -373,6 +424,19 @@ export default function Game() {
         {canSleep(g) && !g.sleep && <button className="btn btn-small btn-sleep" onClick={() => { interact(g); bump(); }}>Спать</button>}
       </div>
 
+      {/* сенсорное управление */}
+      {touchMode && !paused && !over && (
+        <>
+          <Joystick gameRef={gameRef} />
+          <div className="touch-btns">
+            <button className="tbtn" onClick={() => { interact(g); bump(); }}>E</button>
+            <button className="tbtn" onClick={() => setShopOpen((v) => !v)}>B</button>
+            <button className="tbtn tbtn-sm" onClick={() => { g.cam.z = clamp(g.cam.z * 1.25, 0.45, 1.9); bump(); }}>+</button>
+            <button className="tbtn tbtn-sm" onClick={() => { g.cam.z = clamp(g.cam.z / 1.25, 0.45, 1.9); bump(); }}>−</button>
+          </div>
+        </>
+      )}
+
       {/* магазин */}
       {shopOpen && (
         <div className="shop">
@@ -420,14 +484,16 @@ export default function Game() {
           <div className="modal help" onClick={(e) => e.stopPropagation()}>
             <h2>Как играть</h2>
             <div className="help-grid">
-              <div><b>Управление</b><br />A/D — ходьба, W/Space — прыжок, S — вниз по лестнице<br />
+              <div><b>Управление</b><br />Вы — фантомная камера: A/D — влево/вправо, W — вверх, S — вниз.<br />
                 ЛКМ — копать инструментом / ставить блок / стрелять<br />
                 ПКМ или E — двери, генератор (заправка), печь, кровать<br />
-                B — магазин, 1–9 — быстрый слот, колесо — зум, Esc — пауза</div>
+                B — магазин, 1–9 — быстрый слот, колесо — зум, Esc — пауза<br />
+                На сенсорном экране: джойстик слева, кнопки E/B справа, тап по миру — действие</div>
               <div><b>Стройка</b><br />
                 Копайте котлован (лопата — земля, кирка — камень). Стены, крыша, вход — вручную.<br />
                 Дверь ставится на 2 м высоты, открывается на E. Люк — полная герметичность.<br />
-                Камень из выработанной породы — бесплатный стройматериал.</div>
+                Камень из выработанной породы — бесплатный стройматериал.<br />
+                Фантом внутри сплошной породы беззащитен — живите в выкопанном воздухе.</div>
               <div><b>Электрика</b><br />
                 Генератор или панель → кабель по клеткам → лампа/обогреватель/фильтр.<br />
                 Панель днём и на открытом небе; генератору нужно топливо (заправка — E).<br />
@@ -497,6 +563,52 @@ export default function Game() {
 }
 
 // ---------- вспомогательные ----------
+function Joystick({ gameRef }: { gameRef: React.RefObject<Game | null> }) {
+  const knobRef = useRef<HTMLDivElement | null>(null);
+  const pid = useRef<number | null>(null);
+  const R = 52;
+
+  const apply = (dx: number, dy: number) => {
+    const g = gameRef.current;
+    if (!g) return;
+    const dead = 0.28;
+    const nx = dx / R, ny = dy / R;
+    g.input.l = nx < -dead; g.input.r = nx > dead;
+    g.input.u = ny < -dead; g.input.d = ny > dead;
+    if (knobRef.current)
+      knobRef.current.style.transform = `translate(${clamp(dx, -R, R)}px, ${clamp(dy, -R, R)}px)`;
+  };
+  const reset = () => {
+    pid.current = null;
+    const g = gameRef.current;
+    if (g) g.input.l = g.input.r = g.input.u = g.input.d = false;
+    if (knobRef.current) knobRef.current.style.transform = "translate(0px, 0px)";
+  };
+
+  return (
+    <div
+      className="joy"
+      onPointerDown={(e) => {
+        if (pid.current !== null) return;
+        pid.current = e.pointerId;
+        (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
+        const r = e.currentTarget.getBoundingClientRect();
+        apply(e.clientX - (r.left + r.width / 2), e.clientY - (r.top + r.height / 2));
+        e.preventDefault();
+      }}
+      onPointerMove={(e) => {
+        if (e.pointerId !== pid.current) return;
+        const r = e.currentTarget.getBoundingClientRect();
+        apply(e.clientX - (r.left + r.width / 2), e.clientY - (r.top + r.height / 2));
+      }}
+      onPointerUp={(e) => { if (e.pointerId === pid.current) reset(); }}
+      onPointerCancel={(e) => { if (e.pointerId === pid.current) reset(); }}
+    >
+      <div className="joy-knob" ref={knobRef} />
+    </div>
+  );
+}
+
 function hotbarItems(g: Game): string[] {
   const list: string[] = ["hand"];
   for (const id of HOT_ORDER) if ((g.inv[id] ?? 0) > 0) list.push(id);
