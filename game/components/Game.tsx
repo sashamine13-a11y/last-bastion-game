@@ -1,219 +1,242 @@
 "use client";
 
-import { useEffect, useRef, useState, useCallback } from "react";
-import type { Game } from "@/lib/game/engine";
+import { useCallback, useEffect, useRef, useState } from "react";
 import {
-  GRID_W,
-  GRID_H,
-  TILE,
-  TICK_MS,
-  createGame,
-  startSurvival,
-  simTick,
-  place,
-  demolish,
-  canPlace,
-  defOf,
-  powerBalance,
-  shelterCap,
-  randomBudget,
-  randomDisaster,
+  buy, canSleep, clamp, createGame, frameUpdate, interact, priceOf, placeAt,
+  placeDev, shootOnce, stockTotals,
 } from "@/lib/game/engine";
-import type { BuildingDef } from "@/lib/game/data";
-import { BUILDINGS, DEF_BY_ID, DIFF_LABEL } from "@/lib/game/data";
+import { T } from "@/lib/game/data";
+import type { Game } from "@/lib/game/engine";
+import { CAT_LABEL, DIFF_LABEL, DISASTERS as DISASTERS_ARR, fmtMoney, ITEMS, PREP_DAYS } from "@/lib/game/data";
+import type { ItemId } from "@/lib/game/data";
 import { draw } from "@/lib/game/render";
 
-type Screen = "menu" | "brief" | "build" | "sim" | "over";
+type Screen = "menu" | "brief" | "game";
+
+const HOT_ORDER: ItemId[] = [
+  "pickaxe", "axe", "jackhammer", "shotgun",
+  "dirt", "stone", "planks", "brick", "concrete", "steel", "lead", "glass",
+  "ladder", "wire", "lamp", "heater", "door", "steeldoor", "hatch",
+  "filter", "generator", "solar", "watertank", "foodcrate", "bed", "radio", "campfire", "stove",
+];
+
+const SHOP_TABS = ["tool", "weapon", "mat", "door", "power", "life"] as const;
 
 export default function Game() {
   const [screen, setScreen] = useState<Screen>("menu");
   const [, setBump] = useState(0);
-  const [selected, setSelected] = useState<string | null>(null); // id постройки или "demolish"
-  const [speed, setSpeed] = useState(1);
+  const [shopOpen, setShopOpen] = useState(false);
+  const [shopTab, setShopTab] = useState<(typeof SHOP_TABS)[number]>("mat");
+  const [helpOpen, setHelpOpen] = useState(false);
   const [paused, setPaused] = useState(false);
+  const [speed, setSpeed] = useState(1);
   const [briefMoney, setBriefMoney] = useState(0);
 
   const gameRef = useRef<Game | null>(null);
+  const wrapRef = useRef<HTMLDivElement | null>(null);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
-  const hoverRef = useRef<{ x: number; y: number } | null>(null);
-  const rafRef = useRef<number>(0);
-  const accRef = useRef<number>(0);
-  const lastRef = useRef<number>(0);
+  const rafRef = useRef(0);
+  const lastRef = useRef(0);
+  const accRef = useRef(0);
   const pausedRef = useRef(false);
   const speedRef = useRef(1);
+  const shopRef = useRef(false);
 
   pausedRef.current = paused;
   speedRef.current = speed;
+  shopRef.current = shopOpen || helpOpen;
 
   const bump = useCallback(() => setBump((b) => (b + 1) % 1000000), []);
 
-  // --- новый раунд ---
   const newRound = useCallback(() => {
-    const dis = randomDisaster();
-    const money = randomBudget();
-    gameRef.current = createGame(dis, money);
-    setSelected(null);
+    gameRef.current = createGame();
+    setShopOpen(false);
+    setHelpOpen(false);
     setPaused(false);
     setSpeed(1);
     setBriefMoney(0);
     setScreen("brief");
   }, []);
 
-  // анимация бюджета в брифинге
+  // анимация суммы в брифе
   useEffect(() => {
     if (screen !== "brief" || !gameRef.current) return;
     const target = gameRef.current.money;
     let cur = 0;
-    const step = Math.max(10, Math.round(target / 30));
+    const step = Math.max(25000, Math.round(target / 40));
     const t = setInterval(() => {
       cur += step;
-      if (cur >= target) {
-        cur = target;
-        clearInterval(t);
-      }
+      if (cur >= target) { cur = target; clearInterval(t); }
       setBriefMoney(cur);
-    }, 35);
+    }, 30);
     return () => clearInterval(t);
   }, [screen]);
 
-  // --- игровой цикл ---
+  // игровой цикл
   useEffect(() => {
-    if (screen === "menu") return;
+    if (screen !== "game") return;
     const canvas = canvasRef.current;
     if (!canvas) return;
     const ctx = canvas.getContext("2d");
     if (!ctx) return;
 
+    const resize = () => {
+      const wrap = wrapRef.current;
+      if (!wrap || !gameRef.current) return;
+      const r = wrap.getBoundingClientRect();
+      const dpr = window.devicePixelRatio || 1;
+      canvas.width = Math.round(r.width * dpr);
+      canvas.height = Math.round(r.height * dpr);
+      canvas.style.width = `${r.width}px`;
+      canvas.style.height = `${r.height}px`;
+      gameRef.current.input.cw = r.width;
+      gameRef.current.input.ch = r.height;
+    };
+    resize();
+    const ro = new ResizeObserver(resize);
+    if (wrapRef.current) ro.observe(wrapRef.current);
+
     const loop = (now: number) => {
       const g = gameRef.current;
       if (!g) return;
-      const dt = Math.min(100, now - (lastRef.current || now));
+      (window as unknown as Record<string, unknown>).__g = g;
+      (window as unknown as Record<string, unknown>).__dev = { placeDev, tileAt: (x: number, y: number) => g.tiles[y * g.W + x], T, DISASTERS: DISASTERS_ARR };
+      const dt = Math.min(80, now - (lastRef.current || now));
       lastRef.current = now;
-
-      if (screen === "sim" && !pausedRef.current) {
+      const frozen = pausedRef.current || shopRef.current;
+      if (!frozen && g.phase !== "over") {
         accRef.current += dt * speedRef.current;
-        let ticks = 0;
-        while (accRef.current >= TICK_MS && ticks < 5) {
-          accRef.current -= TICK_MS;
-          ticks++;
-          simTick(g);
+        let guard = 0;
+        while (accRef.current > 12 && guard < 20) {
+          const step = Math.min(accRef.current, 40);
+          accRef.current -= step;
+          frameUpdate(g, step / 1000, 1);
+          guard++;
         }
-        if (ticks > 0) bump();
-        if (g.phase === "over") {
-          setScreen("over");
-        }
+      } else {
+        frameUpdate(g, 0.0001, 1); // только камера/частицы
       }
-      draw(ctx, g, {
-        hover: hoverRef.current,
-        ghost:
-          screen === "build" && selected && selected !== "demolish"
-            ? DEF_BY_ID[selected]
-            : null,
-        demolishMode: screen === "build" && selected === "demolish",
-        time: now,
-      });
+      ctx.setTransform(window.devicePixelRatio || 1, 0, 0, window.devicePixelRatio || 1, 0, 0);
+      draw(ctx, g, now);
       rafRef.current = requestAnimationFrame(loop);
     };
+    const wheelH = (e: WheelEvent) => {
+      const gg = gameRef.current;
+      if (!gg) return;
+      e.preventDefault();
+      gg.cam.z = clamp(gg.cam.z * (e.deltaY < 0 ? 1.12 : 0.9), 0.45, 1.9);
+    };
+    canvas.addEventListener("wheel", wheelH, { passive: false });
     rafRef.current = requestAnimationFrame(loop);
-    return () => cancelAnimationFrame(rafRef.current);
-  }, [screen, selected, bump]);
+    const hudTimer = setInterval(bump, 150);
+    return () => {
+      cancelAnimationFrame(rafRef.current);
+      clearInterval(hudTimer);
+      ro.disconnect();
+      canvas.removeEventListener("wheel", wheelH);
+    };
+  }, [screen, bump]);
 
-  // сброс аккумулятора при паузе/смене экрана
-  useEffect(() => {
+  const startGame = useCallback(() => {
     accRef.current = 0;
     lastRef.current = 0;
-  }, [screen, paused, speed]);
-
-  // Esc — снять выбор
-  useEffect(() => {
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") setSelected(null);
-    };
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
+    setScreen("game");
   }, []);
 
-  const cellFromEvent = (e: React.MouseEvent<HTMLCanvasElement>) => {
-    const canvas = canvasRef.current;
-    if (!canvas) return null;
-    const rect = canvas.getBoundingClientRect();
-    const sx = ((e.clientX - rect.left) / rect.width) * GRID_W;
-    const sy = ((e.clientY - rect.top) / rect.height) * GRID_H;
-    const x = Math.floor(sx);
-    const y = Math.floor(sy);
-    if (x < 0 || y < 0 || x >= GRID_W || y >= GRID_H) return null;
-    return { x, y };
-  };
+  // клавиатура
+  useEffect(() => {
+    const onDown = (e: KeyboardEvent) => {
+      const g = gameRef.current;
+      if (!g || screen !== "game") return;
+      switch (e.code) {
+        case "KeyA": case "ArrowLeft": g.input.l = true; e.preventDefault(); break;
+        case "KeyD": case "ArrowRight": g.input.r = true; e.preventDefault(); break;
+        case "KeyW": case "ArrowUp": case "Space": g.input.u = true; e.preventDefault(); break;
+        case "KeyS": case "ArrowDown": g.input.d = true; e.preventDefault(); break;
+        case "KeyE": interact(g); bump(); break;
+        case "KeyB": setShopOpen((v) => !v); break;
+        case "KeyH": setHelpOpen((v) => !v); break;
+        case "Escape":
+          if (shopOpen) setShopOpen(false);
+          else if (helpOpen) setHelpOpen(false);
+          else setPaused((v) => !v);
+          break;
+        default:
+          if (e.code.startsWith("Digit")) {
+            const n = parseInt(e.code.slice(5), 10);
+            const hot = hotbarItems(g);
+            if (n >= 1 && n <= hot.length) { g.sel = hot[n - 1]; bump(); }
+          }
+      }
+    };
+    const onUp = (e: KeyboardEvent) => {
+      const g = gameRef.current;
+      if (!g) return;
+      switch (e.code) {
+        case "KeyA": case "ArrowLeft": g.input.l = false; break;
+        case "KeyD": case "ArrowRight": g.input.r = false; break;
+        case "KeyW": case "ArrowUp": case "Space": g.input.u = false; break;
+        case "KeyS": case "ArrowDown": g.input.d = false; break;
+      }
+    };
+    window.addEventListener("keydown", onDown);
+    window.addEventListener("keyup", onUp);
+    return () => {
+      window.removeEventListener("keydown", onDown);
+      window.removeEventListener("keyup", onUp);
+    };
+  }, [screen, shopOpen, helpOpen, bump]);
 
-  const onCanvasMove = (e: React.MouseEvent<HTMLCanvasElement>) => {
-    hoverRef.current = cellFromEvent(e);
-  };
-  const onCanvasLeave = () => {
-    hoverRef.current = null;
-  };
-  const onCanvasClick = (e: React.MouseEvent<HTMLCanvasElement>) => {
+  const mousePos = (e: React.MouseEvent) => {
     const g = gameRef.current;
-    if (!g || g.phase !== "build") return;
-    const cell = cellFromEvent(e);
-    if (!cell) return;
-    if (selected === "demolish") {
-      demolish(g, cell.x, cell.y);
-      bump();
-      return;
-    }
-    if (selected) {
-      const def = DEF_BY_ID[selected];
-      place(g, def, cell.x, cell.y);
-      bump();
-    }
+    const canvas = canvasRef.current;
+    if (!g || !canvas) return;
+    const r = canvas.getBoundingClientRect();
+    g.input.mx = e.clientX - r.left;
+    g.input.my = e.clientY - r.top;
   };
 
-  // --- рендер экранов ---
+  const onCanvasDown = (e: React.MouseEvent) => {
+    const g = gameRef.current;
+    if (!g || screen !== "game") return;
+    mousePos(e);
+    if (e.button === 2) { interact(g); bump(); return; }
+    g.input.mouseDown = true;
+    if (g.sel === "shotgun") shootOnce(g);
+    else if (g.sel !== "hand" && ITEMS[g.sel as ItemId]?.place) placeAt(g, g.input.wx ?? 0, g.input.wy ?? 0);
+    bump();
+  };
+  const onCanvasUp = () => {
+    const g = gameRef.current;
+    if (g) g.input.mouseDown = false;
+  };
+
+  // ---------- экраны ----------
   const g = gameRef.current;
 
   if (screen === "menu") {
     return (
-      <main className="main">
+      <main className="main menu-bg">
         <div className="menu">
-          <div className="menu-icons">🏙️ → 💀 → 🏰</div>
+          <div className="menu-tag">2D выживание · вид сбоку · ручная стройка</div>
           <h1 className="title">ПОСЛЕДНИЙ БАСТИОН</h1>
           <p className="subtitle">
-            Случайное бедствие. Случайный бюджет. Одна попытка построить убежище
-            и выжить.
+            Случайная катастрофа. Случайный капитал. Вы копаете, строите, проводите свет
+            и запираетесь — или не запираетесь.
           </p>
           <div className="rules">
-            <div className="rule">
-              <span className="rule-ico">🎲</span>
-              <span>
-                Каждая игра — новое <b>бедствие</b> из 12 видов: от зомби и
-                ядерной войны до саранчи и экономического коллапса.
-              </span>
-            </div>
-            <div className="rule">
-              <span className="rule-ico">💰</span>
-              <span>
-                Вам дают <b>случайный бюджет</b> $500–1500. Хватит ли его на
-                еду, воду и оборону?
-              </span>
-            </div>
-            <div className="rule">
-              <span className="rule-ico">🏗️</span>
-              <span>
-                Стройте базу на сетке 18×11: стены, турели, фермы, бункер,
-                лаборатория и другие 14 построек.
-              </span>
-            </div>
-            <div className="rule">
-              <span className="rule-ico">👥</span>
-              <span>
-                Спасите как можно больше из <b>24 поселенцев</b>. Ваш итог —
-                выжившие, очки и звёзды.
-              </span>
-            </div>
+            <div className="rule"><span className="rule-ico">I</span><span><b>Вид сбоку</b>: мир из блоков 1×1 м. Копайте котлован лопатой и киркой, ставьте стены, крышу и вход вручную — клетка за клеткой.</span></div>
+            <div className="rule"><span className="rule-ico">II</span><span><b>12 катастроф</b>: ядерная война, потоп, зомби, мародёры, метеоры, эпидемия, мороз и другие. Каждая — свои правила выживания.</span></div>
+            <div className="rule"><span className="rule-ico">III</span><span><b>Реальные цены в ₽</b>: от кирпича за 1 200 до бункерного люка за 180 000. Капитал случайный — от 900 тысяч до 2,6 млн.</span></div>
+            <div className="rule"><span className="rule-ico">IV</span><span><b>Проводка вручную</b>: кабель от генератора тянется по клеткам к лампам, фильтру и обогревателю. Нет контакта — нет света.</span></div>
+            <div className="rule"><span className="rule-ico">V</span><span><b>Крышу можно не делать</b>. Радиация, газ, вода и гости найдут щель. Герметичность решает.</span></div>
           </div>
-          <button className="btn btn-primary btn-big" onClick={newRound}>
-            🎲 НОВАЯ ИГРА
-          </button>
+          <div className="controls-hint">
+            <span>A/D — ходьба</span><span>W/Space — прыжок</span><span>ЛКМ — копать/ставить/стрелять</span>
+            <span>E — двери и устройства</span><span>B — магазин</span><span>1–9 — быстрый выбор</span>
+            <span>Колесо — зум</span><span>H — помощь</span>
+          </div>
+          <button className="btn btn-primary btn-big" onClick={newRound}>НОВАЯ ИГРА</button>
         </div>
       </main>
     );
@@ -222,57 +245,29 @@ export default function Game() {
   if (screen === "brief" && g) {
     const d = g.disaster;
     return (
-      <main className="main">
+      <main className="main menu-bg">
         <div className="brief">
-          <div className="brief-warning">⚠️ ВНИМАНИЕ ⚠️</div>
-          <div className="brief-label">Зафиксировано бедствие:</div>
-          <div
-            className="disaster-card"
-            style={{ borderColor: d.accent, boxShadow: `0 0 30px ${d.accent}33` }}
-          >
-            <div className="disaster-icon" style={{ color: d.accent }}>
-              {d.icon}
-            </div>
+          <div className="brief-warning">ЭКСТРЕННОЕ ПРЕДУПРЕЖДЕНИЕ</div>
+          <div className="disaster-card" style={{ borderColor: d.accent, boxShadow: `0 0 40px ${d.accent}22` }}>
+            <div className="disaster-icon" style={{ color: d.accent }}>{d.icon}</div>
             <h2 className="disaster-name">{d.name}</h2>
             <p className="disaster-desc">{d.desc}</p>
-            <div className="disaster-threat">
-              <b>Угроза:</b> {d.threat}
-            </div>
+            <div className="disaster-threat"><b>Угроза:</b> {d.threat}</div>
             <div className="disaster-meta">
-              <span>
-                Сложность:{" "}
-                <b style={{ color: d.accent }}>
-                  {"★".repeat(d.difficulty)} {DIFF_LABEL[d.difficulty]}
-                </b>
-              </span>
-              <span>
-                Длительность: <b>~{d.duration} тиков</b>
-              </span>
+              <span>Сложность: <b style={{ color: d.accent }}>{"★".repeat(d.difficulty)} {DIFF_LABEL[d.difficulty]}</b></span>
+              <span>Выжить после удара: <b>{d.surviveDays} дней</b></span>
             </div>
             <div className="tips">
-              <div className="tips-title">Разведка сообщает:</div>
-              {d.tips.map((t, i) => (
-                <div key={i} className="tip">
-                  • {t}
-                </div>
-              ))}
+              <div className="tips-title">Рекомендации штаба ГО:</div>
+              {d.tips.map((t, i) => <div key={i} className="tip">• {t}</div>)}
             </div>
           </div>
           <div className="brief-budget">
-            <span className="brief-budget-label">Ваш бюджет:</span>
-            <span className="brief-budget-value">
-              💰 ${briefMoney.toLocaleString("ru-RU")}
-            </span>
-            <span className="brief-budget-sub">
-              👥 24 поселенца ждут ваших распоряжений
-            </span>
+            <span className="brief-budget-label">Ваш капитал:</span>
+            <span className="brief-budget-value">{fmtMoney(briefMoney)} ₽</span>
+            <span className="brief-budget-sub">На подготовку — {PREP_DAYS} дней до удара</span>
           </div>
-          <button
-            className="btn btn-primary btn-big"
-            onClick={() => setScreen("build")}
-          >
-            🏗️ К СТРОЙКЕ
-          </button>
+          <button className="btn btn-primary btn-big" onClick={startGame}>НАЧАТЬ ПОДГОТОВКУ</button>
         </div>
       </main>
     );
@@ -280,226 +275,262 @@ export default function Game() {
 
   if (!g) return null;
 
-  const pb = powerBalance(g);
-  const cap = shelterCap(g);
+  // ---------- игровой экран ----------
+  const p = g.player;
+  const d = g.disaster;
+  const stocks = stockTotals(g);
+  const depth = Math.round(g.surf[clamp(Math.floor(p.x), 0, g.W - 1)] - (p.y - 0.9));
+  const hours = Math.floor(g.tod * 24);
+  const mins = Math.floor((g.tod * 24 - hours) * 60);
+  const clock = `${String(hours).padStart(2, "0")}:${String(mins).padStart(2, "0")}`;
+  const phaseLabel = g.phase === "prep" ? `Подготовка ${g.day + 1}/${PREP_DAYS}` : `Выживание ${clamp(g.day - PREP_DAYS + 1, 1, d.surviveDays)}/${d.surviveDays}`;
+  const hot = hotbarItems(g);
+  const over = g.phase === "over";
 
-  const shopCat = (cat: string, label: string) => (
-    <>
-      <div className="shop-cat">{label}</div>
-      <div className="shop-grid">
-        {BUILDINGS.filter((b) => b.cat === cat).map((b) => {
-          const afford = g.money >= b.cost;
-          const isSel = selected === b.id;
-          return (
-            <button
-              key={b.id}
-              className={`shop-item ${isSel ? "sel" : ""} ${
-                afford ? "" : "poor"
-              }`}
-              onClick={() => setSelected(isSel ? null : b.id)}
-              title={`${b.desc}\n${b.stats.join(" · ")}\nЦена: $${b.cost}`}
-            >
-              <span className="shop-ico">{b.icon}</span>
-              <span className="shop-name">{b.name}</span>
-              <span className="shop-cost">${b.cost}</span>
-            </button>
-          );
-        })}
-      </div>
-    </>
+  const bar = (label: string, v: number, color: string, danger?: boolean) => (
+    <div className={`stat ${danger ? "danger" : ""}`}>
+      <span className="stat-label">{label}</span>
+      <div className="stat-track"><div className="stat-fill" style={{ width: `${clamp(v, 0, 100)}%`, background: color }} /></div>
+    </div>
   );
 
-  if (screen === "build") {
-    return (
-      <main className="main">
-        <div className="game-head">
-          <div className="chip chip-disaster" style={{ borderColor: g.disaster.accent }}>
-            {g.disaster.icon} {g.disaster.name}
-          </div>
-          <div className="chip">💰 ${g.money}</div>
-          <div className="chip">👥 {Math.round(g.pop)}</div>
-          <div className="chip">🍞 {Math.floor(g.food)}</div>
-          <div className="chip">💧 {Math.floor(g.water)}</div>
-          <div className="chip">
-            ⚡ {pb.supply}/{pb.demand}
-          </div>
-          <div className="chip">🛡️ {cap}</div>
-        </div>
-        <div className="game-area">
-          <canvas
-            ref={canvasRef}
-            width={GRID_W * TILE}
-            height={GRID_H * TILE}
-            className="board"
-            onMouseMove={onCanvasMove}
-            onMouseLeave={onCanvasLeave}
-            onClick={onCanvasClick}
-          />
-          <div className="shop">
-            <div className="shop-title">СТРОЙКА — выберите объект</div>
-            {shopCat("def", "🛡️ Оборона")}
-            {shopCat("life", "🍞 Жизнеобеспечение")}
-            {shopCat("tech", "⚙️ Технологии")}
-            <button
-              className={`shop-item demolish ${selected === "demolish" ? "sel" : ""}`}
-              onClick={() =>
-                setSelected(selected === "demolish" ? null : "demolish")
-              }
-              title="Снести постройку и вернуть 50% стоимости"
-            >
-              <span className="shop-ico">🔨</span>
-              <span className="shop-name">Снос</span>
-              <span className="shop-cost">+50%</span>
-            </button>
-          </div>
-        </div>
-        <div className="game-foot">
-          <details className="tips-inline">
-            <summary>❓ Подсказки разведки</summary>
-            <div>{g.disaster.tips.join(" · ")}</div>
-          </details>
-          <button
-            className="btn btn-primary"
-            onClick={() => {
-              startSurvival(g);
-              accRef.current = 0;
-              lastRef.current = 0;
-              setSelected(null);
-              setScreen("sim");
-            }}
-          >
-            ▶ ГОТОВО — НАЧАТЬ ВЫЖИВАНИЕ
-          </button>
-        </div>
-      </main>
-    );
-  }
-
-  // sim / over
-  const progress = Math.min(1, g.tick / g.disaster.duration);
-
   return (
-    <main className="main">
-      <div className="game-head">
-        <div className="chip chip-disaster" style={{ borderColor: g.disaster.accent }}>
-          {g.disaster.icon} {g.disaster.name}
+    <main className="main game-main" ref={wrapRef}>
+      <canvas
+        ref={canvasRef}
+        className="board"
+        onMouseMove={mousePos}
+        onMouseDown={onCanvasDown}
+        onMouseUp={onCanvasUp}
+        onMouseLeave={() => { if (g) g.input.mouseDown = false; }}
+        onContextMenu={(e) => e.preventDefault()}
+      />
+
+      {/* верхняя панель */}
+      <div className="hud-top">
+        <div className="hud-row">
+          <div className="chip chip-money">{fmtMoney(g.money)} ₽</div>
+          <div className="chip chip-disaster" style={{ borderColor: d.accent }}>{d.icon} {d.name}</div>
+          <div className="chip">{phaseLabel}</div>
+          <div className="chip">{clock}</div>
+          <div className="chip">{depth >= 0 ? `−${depth} м` : `+${-depth} м`}</div>
+          <div className="chip">{g.outTemp.toFixed(0)}°C</div>
+          {g.sealed
+            ? <div className="chip chip-ok">Герметично</div>
+            : <div className="chip chip-bad">НЕ герметично</div>}
+          {g.filterOk && <div className="chip chip-ok">Фильтр</div>}
+          {g.powered.size > 0 && <div className="chip chip-ok">Питание</div>}
+          {g.enemies.length > 0 && <div className="chip chip-bad">Враги: {g.enemies.length}</div>}
+          {g.floodStage !== "none" && g.floodStage !== "done" && (
+            <div className="chip chip-bad">Вода идёт: {g.floodStage === "rise" ? "подъём" : g.floodStage === "hold" ? "пик" : "спад"}</div>
+          )}
         </div>
-        <div className="chip">
-          📅 Тик {g.tick}/{g.disaster.duration}
-        </div>
-        <div className="chip">👥 {Math.round(g.pop)}</div>
-        <div className="chip">🍞 {Math.floor(g.food)}</div>
-        <div className="chip">💧 {Math.floor(g.water)}</div>
-        <div className="chip">
-          ⚡ {pb.supply}/{pb.demand}
-        </div>
-        <div className="chip">🛡️ {cap}</div>
-        {g.attackers.length > 0 && (
-          <div className="chip chip-danger">🚨 {g.attackers.length}</div>
-        )}
-        {screen === "sim" && (
-          <div className="sim-controls">
-            <button className="btn btn-small" onClick={() => setPaused(!paused)}>
-              {paused ? "▶" : "⏸"}
-            </button>
-            <button
-              className={`btn btn-small ${speed === 1 ? "sel" : ""}`}
-              onClick={() => setSpeed(1)}
-            >
-              1×
-            </button>
-            <button
-              className={`btn btn-small ${speed === 2 ? "sel" : ""}`}
-              onClick={() => setSpeed(2)}
-            >
-              2×
-            </button>
-            <button
-              className={`btn btn-small ${speed === 4 ? "sel" : ""}`}
-              onClick={() => setSpeed(4)}
-            >
-              4×
-            </button>
-          </div>
-        )}
-      </div>
-      <div className="progress">
-        <div className="progress-fill" style={{ width: `${progress * 100}%` }} />
-      </div>
-      <div className="game-area">
-        <canvas
-          ref={canvasRef}
-          width={GRID_W * TILE}
-          height={GRID_H * TILE}
-          className="board"
-        />
-        <div className="log">
-          <div className="log-title">ХРОНИКА</div>
-          {g.log
-            .slice(-9)
-            .reverse()
-            .map((m) => (
-              <div key={m.id} className="log-line" style={{ color: m.color }}>
-                {m.msg}
-              </div>
-            ))}
+        <div className="hud-row">
+          {bar("ОЗ", p.hp, "#ef5350", p.hp < 30)}
+          {bar("Еда", p.hunger, "#ffb74d", p.hunger < 25)}
+          {bar("Вода", p.thirst, "#4fc3f7", p.thirst < 25)}
+          {bar("Тепло", p.warm, "#ff8a65", p.warm < 30)}
+          {d.rad ? bar("Доза", p.dose, "#9ccc65", p.dose > 60) : null}
+          {p.breath < 1 ? bar("Воздух", p.breath * 100, "#80deea") : null}
+          <div className="chip">Запасы: {Math.floor(stocks.food)} сут. / {Math.floor(stocks.water)} л</div>
+          <div className="chip">Дрова: {g.inv.wood ?? 0}</div>
+          {(g.inv.medkit ?? 0) > 0 && <div className="chip">Аптечки: {g.inv.medkit}</div>}
+          {(g.inv.fuel ?? 0) > 0 && <div className="chip">Топливо: {g.inv.fuel}</div>}
         </div>
       </div>
 
-      {screen === "over" && g.results && (
+      {/* сообщения */}
+      <div className="msgs">
+        {g.msgs.slice(-7).map((m) => (
+          <div key={m.id} className={`msg msg-${m.kind}`}>{m.text}</div>
+        ))}
+      </div>
+
+      {/* хотбар */}
+      <div className="hotbar">
+        {hot.map((id, n) => (
+          <button
+            key={id}
+            className={`slot ${g.sel === id ? "sel" : ""}`}
+            onClick={() => { g.sel = id; bump(); }}
+            title={ITEMS[id as ItemId]?.desc ?? "Рука: осмотр. ПКМ/E — двери и устройства"}
+          >
+            <span className="slot-key">{n < 9 ? n + 1 : ""}</span>
+            <span className="slot-name">{slotLabel(id)}</span>
+            <span className="slot-count">{id === "shotgun" ? `×${g.inv.ammo ?? 0}` : `×${g.inv[id] ?? 0}`}</span>
+          </button>
+        ))}
+      </div>
+
+      {/* кнопки управления */}
+      <div className="side-btns">
+        <button className="btn btn-small" onClick={() => setShopOpen(true)}>B · Магазин</button>
+        <button className="btn btn-small" onClick={() => setHelpOpen(true)}>H · Помощь</button>
+        <button className="btn btn-small" onClick={() => setPaused((v) => !v)}>{paused ? "▶" : "II"}</button>
+        {speed !== 1 && <button className={`btn btn-small ${speed === 1 ? "sel" : ""}`} onClick={() => setSpeed(1)}>1×</button>}
+        <button className={`btn btn-small ${speed === 3 ? "sel" : ""}`} onClick={() => setSpeed(3)}>3×</button>
+        <button className={`btn btn-small ${speed === 8 ? "sel" : ""}`} onClick={() => setSpeed(8)}>8×</button>
+        {canSleep(g) && !g.sleep && <button className="btn btn-small btn-sleep" onClick={() => { interact(g); bump(); }}>Спать</button>}
+      </div>
+
+      {/* магазин */}
+      {shopOpen && (
+        <div className="shop">
+          <div className="shop-head">
+            <div className="shop-title">СНАБЖЕНИЕ {g.priceMul > 1 ? `· цены ${Math.round(g.priceMul * 100)}%` : ""}</div>
+            <div className="shop-money">{fmtMoney(g.money)} ₽</div>
+            <button className="btn btn-small" onClick={() => setShopOpen(false)}>✕</button>
+          </div>
+          <div className="shop-tabs">
+            {SHOP_TABS.map((t) => (
+              <button key={t} className={`shop-tab ${shopTab === t ? "sel" : ""}`} onClick={() => setShopTab(t)}>
+                {CAT_LABEL[t]}
+              </button>
+            ))}
+          </div>
+          <div className="shop-list">
+            {(Object.keys(ITEMS) as ItemId[])
+              .filter((id) => ITEMS[id].cat === shopTab && ITEMS[id].price > 0)
+              .map((id) => {
+                const price = priceOf(g, id);
+                const afford = g.money >= price;
+                return (
+                  <div key={id} className={`shop-item ${afford ? "" : "poor"}`}>
+                    <div className="shop-item-info">
+                      <div className="shop-item-name">{ITEMS[id].name}{(g.inv[id] ?? 0) > 0 ? ` · есть ${g.inv[id]}` : ""}</div>
+                      <div className="shop-item-desc">{ITEMS[id].desc}</div>
+                    </div>
+                    <div className="shop-item-buy">
+                      <div className="shop-item-price">{fmtMoney(price)} ₽</div>
+                      <div className="shop-item-btns">
+                        <button className="btn btn-tiny" disabled={!afford} onClick={() => { buy(g, id, 1); bump(); }}>×1</button>
+                        <button className="btn btn-tiny" disabled={!afford || g.money < price * 10} onClick={() => { buy(g, id, 10); bump(); }}>×10</button>
+                      </div>
+                    </div>
+                  </div>
+                );
+              })}
+          </div>
+        </div>
+      )}
+
+      {/* помощь */}
+      {helpOpen && (
+        <div className="modal-back" onClick={() => setHelpOpen(false)}>
+          <div className="modal help" onClick={(e) => e.stopPropagation()}>
+            <h2>Как играть</h2>
+            <div className="help-grid">
+              <div><b>Управление</b><br />A/D — ходьба, W/Space — прыжок, S — вниз по лестнице<br />
+                ЛКМ — копать инструментом / ставить блок / стрелять<br />
+                ПКМ или E — двери, генератор (заправка), печь, кровать<br />
+                B — магазин, 1–9 — быстрый слот, колесо — зум, Esc — пауза</div>
+              <div><b>Стройка</b><br />
+                Копайте котлован (лопата — земля, кирка — камень). Стены, крыша, вход — вручную.<br />
+                Дверь ставится на 2 м высоты, открывается на E. Люк — полная герметичность.<br />
+                Камень из выработанной породы — бесплатный стройматериал.</div>
+              <div><b>Электрика</b><br />
+                Генератор или панель → кабель по клеткам → лампа/обогреватель/фильтр.<br />
+                Панель днём и на открытом небе; генератору нужно топливо (заправка — E).<br />
+                Без питания фильтр и обогреватель — ящики.</div>
+              <div><b>Выживание</b><br />
+                Еда и вода тратятся автоматически, если рядом (7 м) ящик/цистерна.<br />
+                Герметичная комната + фильтр = чистый воздух при радиации, газе и заразе.<br />
+                Глубина греет и защищает: 20 м породы почти полная защита.<br />
+                Кровать позволяет спать до утра (E рядом с ней).</div>
+            </div>
+            <button className="btn btn-primary" onClick={() => setHelpOpen(false)}>Понятно</button>
+          </div>
+        </div>
+      )}
+
+      {/* сон */}
+      {g.sleep && (
+        <div className="sleep-overlay" onClick={() => { g.sleep = false; }}>
+          <div className="sleep-text">Сон… (нажмите, чтобы проснуться)</div>
+        </div>
+      )}
+
+      {/* пауза */}
+      {paused && !over && (
         <div className="modal-back">
           <div className="modal">
-            <div className="result-stars">
-              {"★".repeat(g.results.stars)}
-              {"☆".repeat(3 - g.results.stars)}
+            <h2>Пауза</h2>
+            <div className="modal-btns">
+              <button className="btn btn-primary" onClick={() => setPaused(false)}>Продолжить</button>
+              <button className="btn" onClick={() => { setPaused(false); setHelpOpen(true); }}>Помощь</button>
+              <button className="btn" onClick={newRound}>Новая игра</button>
             </div>
-            <h2
-              className="result-title"
-              style={{ color: g.results.stars > 0 ? "#9cf5b8" : "#ff8484" }}
-            >
-              {g.results.title}
-            </h2>
-            <p className="result-sub">{g.results.subtitle}</p>
+          </div>
+        </div>
+      )}
+
+      {/* итоги */}
+      {over && (
+        <div className="modal-back">
+          <div className="modal result">
+            <div className="result-tag" style={{ color: g.win ? "#81c784" : "#ef5350" }}>
+              {g.win ? "ВЫ ВЫЖИЛИ" : "ИГРА ОКОНЧЕНА"}
+            </div>
+            <h2 className="result-title">{g.win ? "Бастион устоял" : deathTitle(g.cause)}</h2>
+            <p className="result-sub">
+              {g.win
+                ? `${d.name} отступила. Вы пережили все ${d.surviveDays} дней.`
+                : `Причина: ${g.cause}. ${d.name} не прощает ошибок.`}
+            </p>
             <div className="result-grid">
-              <div className="result-cell">
-                <div className="result-num">{g.results.survivors}</div>
-                <div className="result-cap">выживших из 24</div>
-              </div>
-              <div className="result-cell">
-                <div className="result-num">{g.results.score}</div>
-                <div className="result-cap">очков</div>
-              </div>
-              <div className="result-cell">
-                <div className="result-num">{g.results.kills}</div>
-                <div className="result-cap">врагов убито</div>
-              </div>
-              <div className="result-cell">
-                <div className="result-num">{g.results.destroyed}</div>
-                <div className="result-cap">построек потеряно</div>
-              </div>
-              <div className="result-cell">
-                <div className="result-num">${g.results.moneyLeft}</div>
-                <div className="result-cap">не потрачено</div>
-              </div>
-            </div>
-            <div className="breakdown">
-              {g.results.breakdown.map((b, i) => (
-                <div key={i} className={b.good ? "br-good" : "br-bad"}>
-                  {b.good ? "✔" : "✖"} {b.text}
-                </div>
-              ))}
+              <div className="result-cell"><div className="result-num">{fmtMoney(g.money)}</div><div className="result-cap">₽ осталось</div></div>
+              <div className="result-cell"><div className="result-num">{fmtMoney(g.stats.spent)}</div><div className="result-cap">₽ потрачено</div></div>
+              <div className="result-cell"><div className="result-num">{Math.max(0, Math.round(p.hp))}</div><div className="result-cap">здоровье</div></div>
+              <div className="result-cell"><div className="result-num">{g.stats.kills}</div><div className="result-cap">врагов</div></div>
+              <div className="result-cell"><div className="result-num">{g.stats.dug}</div><div className="result-cap">м³ выкопано</div></div>
+              <div className="result-cell"><div className="result-num">{g.stats.placed}</div><div className="result-cap">блоков поставлено</div></div>
             </div>
             <div className="modal-btns">
-              <button className="btn btn-primary" onClick={newRound}>
-                🎲 ЕЩЁ РАУНД
-              </button>
-              <button className="btn" onClick={() => setScreen("menu")}>
-                В МЕНЮ
-              </button>
+              <button className="btn btn-primary" onClick={newRound}>ЕЩЁ РАУНД</button>
+              <button className="btn" onClick={() => setScreen("menu")}>В МЕНЮ</button>
             </div>
           </div>
         </div>
       )}
     </main>
   );
+}
+
+// ---------- вспомогательные ----------
+function hotbarItems(g: Game): string[] {
+  const list: string[] = ["hand"];
+  for (const id of HOT_ORDER) if ((g.inv[id] ?? 0) > 0) list.push(id);
+  return list;
+}
+
+const SLOT_LABELS: Record<string, string> = {
+  hand: "Рука", pickaxe: "Кирка", axe: "Топор", jackhammer: "Отбойник", shotgun: "Дробовик",
+  dirt: "Земля", stone: "Камень", planks: "Доски", brick: "Кирпич", concrete: "Бетон",
+  steel: "Сталь", lead: "Свинец", glass: "Стекло", ladder: "Лестница", wire: "Кабель",
+  door: "Дверь", steeldoor: "Ст.дверь", hatch: "Люк", lamp: "Лампа", heater: "Обогрев",
+  filter: "Фильтр", generator: "Ген-р", solar: "Панель", watertank: "Цистерна",
+  foodcrate: "Провизия", bed: "Кровать", radio: "Радио", campfire: "Костёр", stove: "Печь",
+};
+
+function slotLabel(id: string): string {
+  return SLOT_LABELS[id] ?? ITEMS[id as ItemId]?.name ?? id;
+}
+
+function deathTitle(cause: string): string {
+  const map: Record<string, string> = { // cause приходит из движка
+    "лучевая болезнь": "Доза оказалась смертельной",
+    "утонул": "Вода добралась до вас",
+    "отравление газом": "Облако нашло щель",
+    "голод": "Запасы кончились",
+    "жажда": "Капли воды не осталось",
+    "обморожение": "Холод пробрался внутрь",
+    "болезнь": "Зараза победила",
+    "взрыв метеорита": "Небесный камень нашёл цель",
+    "перестрелка": "Пуля не выбирала",
+    "мертвец": "Мертвецы прорвались",
+    "машина": "Машина выполнила приказ",
+    "мародёр": "Мародёры взяли штурмом",
+  };
+  for (const k of Object.keys(map)) if (cause.includes(k)) return map[k];
+  return "Бастион пал";
 }
