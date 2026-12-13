@@ -18,24 +18,27 @@ function makeCanvas(w: number, h: number): [HTMLCanvasElement, CanvasRenderingCo
   return [c, ctx];
 }
 
-function noiseSpeckles(ctx: CanvasRenderingContext2D, colors: string[], n: number, seed: number) {
+function noiseSpeckles(ctx: CanvasRenderingContext2D, colors: string[], n: number, seed: number, S: number) {
   let s = seed;
   const rand = () => { s = (s * 16807 + 17) % 2147483647; return (s % 1000) / 1000; };
   for (let i = 0; i < n; i++) {
     ctx.fillStyle = colors[Math.floor(rand() * colors.length)];
-    const x = rand() * TILE, y = rand() * TILE;
+    const x = rand() * S, y = rand() * S;
     const w = 1 + rand() * 2.5;
     ctx.fillRect(Math.floor(x), Math.floor(y), Math.ceil(w), Math.ceil(w * 0.7));
   }
 }
 
+// спрайты блоков рисуются в «дизайн-размере» 26 px и масштабируются под TILE при выводе
+// (все пиксельные константы внутри написаны под 26)
+const SPR_D = 26;
 function drawSprite(id: number, v: number): HTMLCanvasElement {
-  const [c, ctx] = makeCanvas(TILE, TILE);
-  const S = TILE;
+  const [c, ctx] = makeCanvas(SPR_D, SPR_D);
+  const S = SPR_D;
   switch (id) {
     case T.GRASS: {
       ctx.fillStyle = "#6b4a2e"; ctx.fillRect(0, 0, S, S);
-      noiseSpeckles(ctx, ["#5a3d25", "#7a5636", "#4a3018"], 26, v * 100 + id);
+      noiseSpeckles(ctx, ["#5a3d25", "#7a5636", "#4a3018"], 26, v * 100 + id, S);
       ctx.fillStyle = "#4f9e3c"; ctx.fillRect(0, 0, S, 5);
       ctx.fillStyle = "#63b54b";
       let s = v * 77 + 3;
@@ -48,11 +51,11 @@ function drawSprite(id: number, v: number): HTMLCanvasElement {
     }
     case T.DIRT:
       ctx.fillStyle = "#6b4a2e"; ctx.fillRect(0, 0, S, S);
-      noiseSpeckles(ctx, ["#5a3d25", "#7a5636", "#4a3018", "#83603c"], 30, v * 100 + id);
+      noiseSpeckles(ctx, ["#5a3d25", "#7a5636", "#4a3018", "#83603c"], 30, v * 100 + id, S);
       break;
     case T.STONE:
       ctx.fillStyle = "#8a8d93"; ctx.fillRect(0, 0, S, S);
-      noiseSpeckles(ctx, ["#7a7d83", "#9aa0a6", "#6e7276", "#a3a9b0"], 26, v * 100 + id);
+      noiseSpeckles(ctx, ["#7a7d83", "#9aa0a6", "#6e7276", "#a3a9b0"], 26, v * 100 + id, S);
       ctx.strokeStyle = "rgba(60,64,70,0.6)"; ctx.lineWidth = 1;
       ctx.beginPath();
       ctx.moveTo(2, 6 + v * 3); ctx.lineTo(S - 4, 10 + v * 4); ctx.lineTo(S - 8, 20);
@@ -62,17 +65,17 @@ function drawSprite(id: number, v: number): HTMLCanvasElement {
       ctx.fillStyle = "#7d8087"; ctx.fillRect(0, 0, S, S);
       ctx.strokeStyle = "#5c5f66"; ctx.lineWidth = 1.5;
       for (let ry = 0; ry < 2; ry++) {
-        const off = ry % 2 === 0 ? 0 : TILE / 2;
+        const off = ry % 2 === 0 ? 0 : S / 2;
         for (let bx = -1; bx < 2; bx++) {
-          ctx.strokeRect(off + bx * TILE + 1, ry * TILE / 2 + 1, TILE / 2 - 1, TILE / 2 - 1);
+          ctx.strokeRect(off + bx * S + 1, ry * S / 2 + 1, S / 2 - 1, S / 2 - 1);
         }
       }
-      noiseSpeckles(ctx, ["#8f929a", "#6e7178"], 14, v * 100 + id);
+      noiseSpeckles(ctx, ["#8f929a", "#6e7178"], 14, v * 100 + id, S);
       break;
     }
     case T.BEDROCK:
       ctx.fillStyle = "#3a3d42"; ctx.fillRect(0, 0, S, S);
-      noiseSpeckles(ctx, ["#2e3136", "#464a50"], 20, v * 100 + id);
+      noiseSpeckles(ctx, ["#2e3136", "#464a50"], 20, v * 100 + id, S);
       ctx.strokeStyle = "#26282c";
       for (let k = -S; k < S; k += 6) { ctx.beginPath(); ctx.moveTo(k, 0); ctx.lineTo(k + S, S); ctx.stroke(); }
       break;
@@ -80,7 +83,7 @@ function drawSprite(id: number, v: number): HTMLCanvasElement {
       ctx.fillStyle = "#9c7443"; ctx.fillRect(0, 0, S, S);
       ctx.fillStyle = "#8a6238";
       for (let y = 0; y < S; y += 6) ctx.fillRect(0, y, S, 1.5);
-      noiseSpeckles(ctx, ["#a87e4c", "#86602f"], 12, v * 100 + id);
+      noiseSpeckles(ctx, ["#a87e4c", "#86602f"], 12, v * 100 + id, S);
       ctx.strokeStyle = "#6e4d26";
       ctx.beginPath(); ctx.moveTo(0, 2.5); ctx.lineTo(S, 2.5); ctx.moveTo(0, 8.5); ctx.lineTo(S, 8.5);
       ctx.moveTo(0, 14.5); ctx.lineTo(S, 14.5); ctx.moveTo(0, 20.5); ctx.lineTo(S, 20.5);
@@ -90,23 +93,23 @@ function drawSprite(id: number, v: number): HTMLCanvasElement {
       ctx.fillStyle = "#9e4a39"; ctx.fillRect(0, 0, S, S);
       ctx.strokeStyle = "#c9b8a8"; ctx.lineWidth = 1.2;
       for (let ry = 0; ry < 3; ry++) {
-        const off = ry % 2 === 0 ? 0 : TILE / 3;
+        const off = ry % 2 === 0 ? 0 : S / 3;
         for (let bx = -1; bx < 3; bx++)
-          ctx.strokeRect(off + bx * TILE / 1.5 + 0.5, ry * TILE / 3 + 0.5, TILE / 1.5 - 1, TILE / 3 - 1);
+          ctx.strokeRect(off + bx * S / 1.5 + 0.5, ry * S / 3 + 0.5, S / 1.5 - 1, S / 3 - 1);
       }
-      noiseSpeckles(ctx, ["#8a3f30", "#ad5a47"], 10, v * 100 + id);
+      noiseSpeckles(ctx, ["#8a3f30", "#ad5a47"], 10, v * 100 + id, S);
       break;
     }
     case T.CONCRETE:
       ctx.fillStyle = "#a8aaac"; ctx.fillRect(0, 0, S, S);
-      noiseSpeckles(ctx, ["#9c9ea1", "#b4b6b8", "#94969a"], 24, v * 100 + id);
+      noiseSpeckles(ctx, ["#9c9ea1", "#b4b6b8", "#94969a"], 24, v * 100 + id, S);
       ctx.strokeStyle = "rgba(120,122,126,0.8)";
       ctx.strokeRect(0.5, 0.5, S - 1, S - 1);
       break;
     case T.STEEL:
       ctx.fillStyle = "#8fa2b5"; ctx.fillRect(0, 0, S, S);
       ctx.fillStyle = "#a7bacd"; ctx.fillRect(2, 2, S - 4, 3);
-      noiseSpeckles(ctx, ["#7f92a5", "#9db0c3"], 10, v * 100 + id);
+      noiseSpeckles(ctx, ["#7f92a5", "#9db0c3"], 10, v * 100 + id, S);
       ctx.fillStyle = "#5d7083";
       for (const [rx, ry] of [[3, 3], [S - 6, 3], [3, S - 6], [S - 6, S - 6]] as const)
         ctx.fillRect(rx, ry, 3, 3);
@@ -114,7 +117,7 @@ function drawSprite(id: number, v: number): HTMLCanvasElement {
       break;
     case T.LEAD:
       ctx.fillStyle = "#5f6672"; ctx.fillRect(0, 0, S, S);
-      noiseSpeckles(ctx, ["#525a66", "#6c7480"], 16, v * 100 + id);
+      noiseSpeckles(ctx, ["#525a66", "#6c7480"], 16, v * 100 + id, S);
       ctx.fillStyle = "#48505c";
       for (let y = 4; y < S; y += 8) ctx.fillRect(2, y, S - 4, 2);
       ctx.strokeStyle = "#3c434e"; ctx.strokeRect(0.5, 0.5, S - 1, S - 1);
@@ -166,7 +169,16 @@ export function sprite(id: number, x: number, y: number): HTMLCanvasElement {
   let arr = sprites.get(id);
   if (!arr) { arr = []; sprites.set(id, arr); }
   const v = (x * 7 + y * 13) % 4;
-  if (!arr[v]) arr[v] = drawSprite(id, v);
+  if (!arr[v]) {
+    // спрайт рисуется один раз в дизайн-размере 26 px и сразу приводится к TILE,
+    // чтобы в кадре шли дешёвые 1:1-блиттинг вместо масштабирования
+    const big = drawSprite(id, v);
+    const c = makeCanvas(TILE, TILE)[0];
+    const cc = c.getContext("2d")!;
+    cc.imageSmoothingEnabled = true;
+    cc.drawImage(big, 0, 0, TILE, TILE);
+    arr[v] = c;
+  }
   return arr[v];
 }
 
@@ -196,7 +208,16 @@ function getClouds(): Cloud[] {
 function drawDevice(ctx: CanvasRenderingContext2D, g: Game, id: number, x: number, y: number, i: number, powered: boolean, time: number) {
   const m = g.meta.get(i);
   const px = x * TILE, py = y * TILE;
-  switch (id) {
+  // устройства рисуются в «дизайн-размере» 18 px и масштабируются под текущую сетку
+  const SS = TILE / 18;
+  ctx.save();
+  ctx.translate(px, py);
+  ctx.scale(SS, SS);
+  ctx.translate(-px, -py);
+  {
+    // внутри блока TILE — дизайн-размер 18 (пиксельные константы рисовалок писались под него)
+    const TILE = 18;
+    switch (id) {
     case T.DOOR: {
       const open = doorOpen(g, i);
       const steel = false;
@@ -261,6 +282,13 @@ function drawDevice(ctx: CanvasRenderingContext2D, g: Game, id: number, x: numbe
       ctx.fillStyle = powered ? "#fff3b0" : "#888a8e";
       ctx.beginPath(); ctx.arc(px + TILE / 2, py + 10, 5, 0, Math.PI * 2); ctx.fill();
       if (powered) {
+        // мягкий ореол света вокруг работающей лампы
+        const gl = ctx.createRadialGradient(px + TILE / 2, py + 10, 2, px + TILE / 2, py + 10, TILE * 2.6);
+        gl.addColorStop(0, "rgba(255,224,150,0.30)");
+        gl.addColorStop(0.45, "rgba(255,214,130,0.12)");
+        gl.addColorStop(1, "rgba(255,205,110,0)");
+        ctx.fillStyle = gl;
+        ctx.fillRect(px - TILE * 2.6, py - TILE * 2.6, TILE * 6.2, TILE * 6.2);
         ctx.fillStyle = "rgba(255,243,176,0.25)";
         ctx.beginPath(); ctx.arc(px + TILE / 2, py + 10, 9, 0, Math.PI * 2); ctx.fill();
       }
@@ -397,6 +425,8 @@ function drawDevice(ctx: CanvasRenderingContext2D, g: Game, id: number, x: numbe
       break;
     }
   }
+  }
+  ctx.restore();
 }
 
 // ---------- кабели ----------
@@ -468,18 +498,20 @@ function drawPipes(ctx: CanvasRenderingContext2D, g: Game, x0: number, y0: numbe
 // ---------- человекоподобные ----------
 // масштаб фигуры под базовый размер клетки (пиксельные константы написаны под 26 px)
 const HSCALE = TILE / 26;
-function drawHuman(
-  ctx: CanvasRenderingContext2D, wx: number, wy: number, anim: number, facing: number,
-  skin: string, shirt: string, pants: string, hurt: boolean, extra?: (c: CanvasRenderingContext2D) => void,
+// тень-силуэт от небесного светила (заполняется в draw() каждый кадр)
+let entShadowA = 0; // прозрачность тени
+let entShear = 0;   // сдвиг тени: x' = x + shear*y (отрицательный y — вверх по фигуре)
+
+function paintFigure(
+  ctx: CanvasRenderingContext2D, anim: number, facing: number,
+  skin: string, shirt: string, pants: string,
+  extra?: (c: CanvasRenderingContext2D) => void,
+  mono?: string, // цвет-заглушка для тени-силуэта (без ctx.filter — он очень дорог)
 ) {
-  const px = wx * TILE, py = wy * TILE;
+  const F = (c: string) => { ctx.fillStyle = mono ?? c; };
   const legSw = Math.sin(anim) * 3;
-  ctx.save();
-  ctx.translate(px, py);
-  ctx.scale(HSCALE, HSCALE);
-  if (hurt) ctx.filter = "brightness(1.6)";
   // ноги
-  ctx.fillStyle = pants;
+  F(pants);
   ctx.fillRect(-5, -8, 4.5, 8);
   ctx.fillRect(1, -8 + 0, 4.5, 8);
   ctx.save();
@@ -489,16 +521,37 @@ function drawHuman(
   ctx.translate(3, 0); ctx.rotate(-legSw * 0.06);
   ctx.fillRect(-1.5, -8, 4, 8); ctx.restore();
   // тело
-  ctx.fillStyle = shirt;
+  F(shirt);
   ctx.fillRect(-6, -20, 12, 13);
   // голова
-  ctx.fillStyle = skin;
+  F(skin);
   ctx.fillRect(-4.5, -29, 9, 9);
-  ctx.fillStyle = "#1b1e24";
+  F("#1b1e24");
   ctx.fillRect(facing > 0 ? 0 : -4.5, -27, 4.5, 2); // глаза-полоска
-  if (extra) extra(ctx);
+  if (extra && !mono) extra(ctx);
+}
+
+function drawHuman(
+  ctx: CanvasRenderingContext2D, wx: number, wy: number, anim: number, facing: number,
+  skin: string, shirt: string, pants: string, hurt: boolean, extra?: (c: CanvasRenderingContext2D) => void,
+) {
+  const px = wx * TILE, py = wy * TILE;
+  // тень-силуэт: фигура «срезается» на землю по направлению света
+  if (entShadowA > 0.02) {
+    ctx.save();
+    ctx.translate(px, py);
+    ctx.scale(HSCALE, HSCALE);
+    ctx.transform(1, 0, entShear, 0.2, 0, 0);
+    ctx.globalAlpha = entShadowA;
+    paintFigure(ctx, anim, facing, skin, shirt, pants, extra, "#14161c");
+    ctx.restore();
+  }
+  ctx.save();
+  ctx.translate(px, py);
+  ctx.scale(HSCALE, HSCALE);
+  if (hurt) ctx.filter = "brightness(1.6)";
+  paintFigure(ctx, anim, facing, skin, shirt, pants, extra);
   ctx.restore();
-  void legSw;
 }
 
 // ============================================================
@@ -507,8 +560,29 @@ export function draw(ctx: CanvasRenderingContext2D, g: Game, time: number) {
   const z = g.cam.z;
   const dayL = daylight(g);
   const d = g.disaster;
-  let amb = 0.18 + 0.82 * dayL;
-  if (d.ash && g.phase !== "prep") amb *= 0.8;
+  const inAsh = d.ash && g.phase !== "prep";
+  let amb = 0.16 + 0.44 * dayL;
+  if (inAsh) amb *= 0.8;
+
+  // ---------- небесное светило (солнце днём, луна ночью) ----------
+  // угол высоты: 0 — восход у левого края, π/2 — полдень, π — закат у правого края
+  let celA = 0;
+  let celStrength = 0;
+  if (dayL > 0.02) {
+    celA = ((g.tod - 0.25) / 0.5) * Math.PI;
+    celStrength = 0.85 * dayL * (inAsh ? 0.55 : 1);
+  } else {
+    const moonT = ((g.tod + 0.5) % 1 - 0.25) / 0.5;
+    if (moonT > 0.03 && moonT < 0.97) { celA = moonT * Math.PI; celStrength = 0.12; }
+  }
+  // направление НА светило в мире (солнце движется слева направо, как на экране)
+  const sinM = Math.max(Math.sin(celA), 0.24); // не даём лучам становиться строго горизонтальными
+  const cosA = Math.cos(celA);
+  const invLen = 1 / Math.hypot(cosA, sinM);
+  const sunDX = -cosA * invLen, sunDY = -sinM * invLen;
+  // тени персонажей: длина и направление следуют за светилом
+  entShadowA = clamp(celStrength * 0.42, 0, 0.34);
+  entShear = clamp(-cosA / sinM, -2.3, 2.3);
 
   // тряска
   const shX = g.shake > 0 ? (Math.random() - 0.5) * g.shake * 14 : 0;
@@ -528,7 +602,7 @@ export function draw(ctx: CanvasRenderingContext2D, g: Game, time: number) {
   ctx.fillRect(0, 0, cw, ch);
 
   // звёзды
-  if (amb < 0.35) {
+  if (dayL < 0.16) {
     for (const s of getStars()) {
       const sx = ((s.x * cw * 1.5 - g.cam.x * 2) % cw + cw) % cw;
       ctx.fillStyle = `rgba(230,235,255,${(0.9 - amb) * s.s})`;
@@ -684,6 +758,7 @@ export function draw(ctx: CanvasRenderingContext2D, g: Game, time: number) {
     }
   }
 
+
   // метеоры
   for (const m of g.meteors) {
     const px = m.x * TILE, py = m.y * TILE;
@@ -718,6 +793,22 @@ export function draw(ctx: CanvasRenderingContext2D, g: Game, time: number) {
       });
     } else {
       const px = e.x * TILE, py = e.y * TILE;
+      // тень-силуэт робота
+      if (entShadowA > 0.02) {
+        ctx.save();
+        ctx.translate(px, py);
+        ctx.scale(HSCALE, HSCALE);
+        ctx.transform(1, 0, entShear, 0.2, 0, 0);
+        ctx.globalAlpha = entShadowA;
+        ctx.fillStyle = "#14161c";
+        ctx.strokeStyle = "#14161c";
+        ctx.lineWidth = 1.5;
+        ctx.fillRect(-7, -20, 14, 14);
+        ctx.fillRect(-5, -8, 4, 8); ctx.fillRect(2, -8, 4, 8);
+        ctx.fillRect(-6, -28, 12, 8);
+        ctx.beginPath(); ctx.moveTo(0, -28); ctx.lineTo(0, -33); ctx.stroke();
+        ctx.restore();
+      }
       ctx.save();
       ctx.translate(px, py);
       ctx.scale(HSCALE, HSCALE);
@@ -780,6 +871,7 @@ export function draw(ctx: CanvasRenderingContext2D, g: Game, time: number) {
     ctx.fill();
   }
 
+
   // ---------- освещение ----------
   const lw = x1 - x0 + 1, lh = y1 - y0 + 1;
   if (!drawLightBuf || drawLightBuf.width !== lw || drawLightBuf.height !== lh) {
@@ -790,10 +882,54 @@ export function draw(ctx: CanvasRenderingContext2D, g: Game, time: number) {
   const light = lightGrid!;
   light.fill(0);
   const ld = drawLightData!;
-  // источники: небо
+
+  // что блокирует свет (открытая дверь/люк пропускают свет)
+  const blocksLight = (x: number, y: number) => {
+    if (x < 0 || y < 0 || x >= g.W || y >= g.H) return true;
+    const i = y * g.W + x;
+    const id = g.tiles[i];
+    const de = DEFS[id];
+    if (!de.solid || de.transparent || id === T.WIRE || id === T.LADDER) return false;
+    if ((id === T.DOOR || id === T.STEELDOOR || id === T.HATCH) && doorOpen(g, i)) return false;
+    return true;
+  };
+
+  // ---------- тени облаков (мягкие, плывут вместе с облаками) ----------
+  interface CloudSh { wx: number; wy: number; hw: number; a: number; }
+  const cloudShades: CloudSh[] = [];
+  if (celStrength > 0.02) {
+    for (const c of getClouds()) {
+      const cxp = ((c.x + time * 0.001 * c.v - g.cam.x * TILE * 0.25) % (cw + 400)) - 200;
+      if (cxp < -300 || cxp > cw + 300) continue;
+      const wxC = g.cam.x + (cxp - cw / 2) / (TILE * z);
+      const wyC = g.cam.y + (c.y * (ch / 900) - ch / 2) / (TILE * z);
+      const ca = d.ash ? 0.5 : (d.temp !== undefined && d.temp < -30 ? 0.75 : 0.5 + dayL * 0.35);
+      cloudShades.push({ wx: wxC, wy: wyC, hw: Math.max(3, 82 * c.s / (TILE * z)), a: ca });
+    }
+  }
+  const cloudShade = (x: number, y: number) => {
+    let m = 1;
+    for (const cs of cloudShades) {
+      if (y < cs.wy) continue; // точка выше облака — не затеняет
+      const dd = Math.abs(x - cs.wx);
+      if (dd >= cs.hw) continue;
+      const t = Math.min(1, (cs.hw - dd) / (cs.hw * 0.45));
+      m = Math.min(m, 1 - 0.6 * cs.a * t);
+    }
+    return m;
+  };
+
+  // источники: небо (рассеянный свет неба — проникает и в тень, как в жизни)
+  // облака затеняют только поверхности (земля/вода/листва), а не прозрачный воздух
+  const surfaceAt = (x: number, y: number) => {
+    const ti = y * g.W + x;
+    const id = g.tiles[ti];
+    return id !== T.AIR || !!g.water[ti];
+  };
+  const skyAmb = (0.16 + 0.44 * dayL) * (inAsh ? 0.8 : 1);
   for (let x = x0; x <= x1; x++) {
     for (let y = y0; y < Math.min(g.topO[x], y1 + 1); y++) {
-      light[(y - y0) * lw + (x - x0)] = Math.max(light[(y - y0) * lw + (x - x0)], amb);
+      light[(y - y0) * lw + (x - x0)] = Math.max(light[(y - y0) * lw + (x - x0)], skyAmb * (surfaceAt(x, y) ? 0.82 + 0.18 * cloudShade(x, y) : 1));
     }
   }
   const seedL = (wx: number, wy: number, v: number) => {
@@ -815,12 +951,7 @@ export function draw(ctx: CanvasRenderingContext2D, g: Game, time: number) {
   for (const pt of g.parts) {
     if (pt.kind === "fire" || pt.kind === "spark" || pt.kind === "flash") seedL(Math.floor(pt.x), Math.floor(pt.y), 0.7);
   }
-  // распространение
-  const passable = (x: number, y: number) => {
-    if (x < 0 || y < 0 || x >= g.W || y >= g.H) return false;
-    const id = g.tiles[y * g.W + x];
-    return !DEFS[id].solid || DEFS[id].transparent || id === T.WIRE || id === T.LADDER;
-  };
+  // распространение рассеянного света (в воде свет гаснет быстрее — поглощение)
   const q: number[] = [];
   for (let k = 0; k < light.length; k++) if (light[k] > 0.02) q.push(k);
   let qi = 0;
@@ -829,21 +960,135 @@ export function draw(ctx: CanvasRenderingContext2D, g: Game, time: number) {
     const lx = k % lw, ly = Math.floor(k / lw);
     const l = light[k];
     if (l <= 0.03) continue;
-    const nl = l - 0.085;
     const nb = [[lx - 1, ly], [lx + 1, ly], [lx, ly - 1], [lx, ly + 1]];
     for (const [nx, ny] of nb) {
       if (nx < 0 || ny < 0 || nx >= lw || ny >= lh) continue;
-      if (!passable(nx + x0, ny + y0)) continue;
+      if (blocksLight(nx + x0, ny + y0)) continue;
       const nk = ny * lw + nx;
+      const dec = g.water[(ny + y0) * g.W + (nx + x0)] ? 0.17 : 0.085;
+      const nl = l - dec;
       if (light[nk] < nl) { light[nk] = nl; q.push(nk); }
     }
   }
+  // ---------- направленные тени: распространение вдоль луча (ДП) ----------
+  // S(x,y) = блок? 0 : ослабление × S(клетка со стороны светила, с интерполяцией).
+  // Сетка тени хранится от неба (строка 0) до низа экрана — луч «приходит» из-за верха экрана.
+  if (celStrength > 0.01) {
+    const H = y1 + 1;
+    if (!sunGrid || sunW !== lw || sunH !== H) { sunGrid = new Float32Array(lw * H); sunW = lw; sunH = H; }
+    const sg = sunGrid;
+    sg.fill(0);
+    // множитель клетки: 0 — свет заблокирован; <1 — ослабление (вода/листва/стекло); 1 — прозрачно
+    const att = (x: number, y: number) => {
+      if (x < 0 || x >= g.W || y < 0) return 1; // за границей мира — открытое небо
+      if (y >= g.H) return 0;
+      const ti = y * g.W + x;
+      const id = g.tiles[ti];
+      const de = DEFS[id];
+      if (de.solid && !de.transparent && id !== T.WIRE && id !== T.LADDER) {
+        const isDoor = id === T.DOOR || id === T.STEELDOOR || id === T.HATCH;
+        if (!(isDoor && doorOpen(g, ti))) return 0;
+      }
+      if (g.water[ti]) return 0.62; // вода поглощает свет
+      if (id === T.LEAF) return 0.55; // листва даёт кружевную тень
+      if (id === T.GLASS) return 0.88;
+      return 1;
+    };
+    // короткий марш для затравочной линии (со стороны светила, ловит тени из-за края экрана)
+    if (Math.abs(cosA) >= sinM) {
+      // луч ближе к горизонтали (утро/вечер): ДП по столбцам от солнца внутрь
+      const tanM = sinM / Math.abs(cosA); // подъём луча за 1 клетку по горизонтали
+      const toSun = cosA > 0 ? -1 : 1;    // шаг к светилу: утром влево, вечером вправо
+      const xSeed = toSun < 0 ? x0 : x1;
+      // затравка солнечного края: марш для каждого ряда этой колонки
+      for (let y = 0; y <= y1; y++) {
+        let f = 1;
+        let rx = xSeed + 0.5, ry = y + 0.5;
+        for (let s = 0; s < 36; s++) {
+          rx += sunDX * 0.7; ry += sunDY * 0.7;
+          const tx = Math.floor(rx), ty = Math.floor(ry);
+          if (ty < 0 || tx < 0 || tx >= g.W) break;
+          if (ty >= g.H) { f = 0; break; }
+          f *= att(tx, ty);
+          if (f <= 0.04) { f = 0; break; }
+        }
+        sg[y * lw + (xSeed - x0)] = f;
+      }
+      for (let x = xSeed + (toSun < 0 ? 1 : -1); x >= x0 && x <= x1; x += (toSun < 0 ? 1 : -1)) {
+        const px_ = x - x0, pxP = px_ + toSun;
+        const hasPrev = pxP >= 0 && pxP < lw;
+        for (let y = 0; y <= y1; y++) {
+          const k = y * lw + px_;
+          const a = att(x, y);
+          if (a === 0) continue;
+          let sp: number;
+          if (!hasPrev) sp = 1;
+          else {
+            const yp = y - tanM;
+            if (yp < 0) sp = 1;
+            else {
+              const yi = Math.min(Math.floor(yp), y1), t = yp - yi;
+              const yb = Math.min(yi + 1, y1);
+              sp = sg[yi * lw + pxP] * (1 - t) + sg[yb * lw + pxP] * t;
+            }
+          }
+          sg[k] = a * sp;
+        }
+      }
+    } else {
+      // луч ближе к вертикали (около полудня): ДП по строкам снизу вверх
+      const drift = -cosA / sinM; // смещение по x к светилу за 1 клетку вниз
+      const ySeed = y1;
+      for (let x = x0; x <= x1; x++) {
+        let f = 1;
+        let rx = x + 0.5, ry = ySeed + 0.5;
+        for (let s = 0; s < 36; s++) {
+          rx += sunDX * 0.7; ry += sunDY * 0.7;
+          const tx = Math.floor(rx), ty = Math.floor(ry);
+          if (ty < 0 || tx < 0 || tx >= g.W) break;
+          if (ty >= g.H) { f = 0; break; }
+          f *= att(tx, ty);
+          if (f <= 0.04) { f = 0; break; }
+        }
+        sg[ySeed * lw + (x - x0)] = f;
+      }
+      for (let y = ySeed - 1; y >= 0; y--) {
+        for (let x = x0; x <= x1; x++) {
+          const k = y * lw + (x - x0);
+          const a = att(x, y);
+          if (a === 0) continue;
+          const xp = x + drift;
+          const xi = Math.floor(xp), t = xp - xi;
+          const xa = clamp(xi, x0, x1) - x0, xb = clamp(xi + 1, x0, x1) - x0;
+          const sp = sg[(y + 1) * lw + xa] * (1 - t) + sg[(y + 1) * lw + xb] * t;
+          sg[k] = a * sp;
+        }
+      }
+    }
+    // добавляем прямой свет светила (с мягкой полутенью — усреднение с соседями)
+    for (let ly = 0; ly < lh; ly++)
+      for (let lx = 0; lx < lw; lx++) {
+        const k = ly * lw + lx;
+        const y = ly + y0;
+        const kk = y * lw + lx;
+        const c = sg[kk];
+        const up = Math.max(0, y - 1) * lw + lx;
+        const dn = Math.min(y1, y + 1) * lw + lx;
+        const lft = lx > 0 ? kk - 1 : kk, rgt = lx < lw - 1 ? kk + 1 : kk;
+        const sm = (c * 2 + sg[lft] + sg[rgt] + sg[up] + sg[dn]) / 6;
+        const xT = lx + x0, yT = y;
+        const csf = surfaceAt(xT, yT) ? cloudShade(xT, yT) : 1;
+        light[k] = Math.min(1.35, light[k] + celStrength * sm * csf);
+      }
+  }
   // запись в буфер: непрозрачные берут свет соседей * 0.9
+  // цвет тени: ночью — тёмно-синяя мгла, днём — холодный голубой полумрак
+  const shR = Math.round(6 + 18 * dayL), shG = Math.round(8 + 26 * dayL), shB = Math.round(18 + 36 * dayL);
   for (let ly = 0; ly < lh; ly++)
     for (let lx = 0; lx < lw; lx++) {
       const k = ly * lw + lx;
       let v = light[k];
-      if (!passable(lx + x0, ly + y0)) {
+      if (blocksLight(lx + x0, ly + y0)) {
         let m = 0;
         for (const [nx, ny] of [[lx - 1, ly], [lx + 1, ly], [lx, ly - 1], [lx, ly + 1]] as const) {
           if (nx < 0 || ny < 0 || nx >= lw || ny >= lh) continue;
@@ -853,7 +1098,7 @@ export function draw(ctx: CanvasRenderingContext2D, g: Game, time: number) {
       }
       const alpha = clamp((1 - v) * 255 * 0.97, 0, 247);
       const o = k * 4;
-      ld.data[o] = 6; ld.data[o + 1] = 8; ld.data[o + 2] = 18;
+      ld.data[o] = shR; ld.data[o + 1] = shG; ld.data[o + 2] = shB;
       ld.data[o + 3] = alpha;
     }
   drawLightBuf!.getContext("2d")!.putImageData(ld, 0, 0);
@@ -1013,6 +1258,8 @@ function canPlaceQuick(g: Game, x: number, y: number): boolean {
 let drawLightBuf: HTMLCanvasElement | null = null;
 let drawLightData: ImageData | null = null;
 let lightGrid: Float32Array | null = null;
+let sunGrid: Float32Array | null = null; // фактор прямой тени от светила (0 — тень, 1 — свет)
+let sunW = 0, sunH = 0; // размер сетки тени
 
 function mixColor(a: string, b: string, t: number): string {
   const pa = parseInt(a.slice(1), 16), pb = parseInt(b.slice(1), 16);
