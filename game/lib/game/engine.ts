@@ -102,6 +102,9 @@ export interface Game {
   layCut: { x: number; y: number; t: number } | null; // место, где кончились деньги на трассе
   dig: { idx: number; t: number; need: number; mount?: boolean; mountWire?: boolean; mountPipe?: boolean } | null;
   collapsing: boolean; // идёт обвал (защита от рекурсии)
+  structDirty: boolean; // нужен глобальный пересчёт конструкции (опоры/нагрузка)
+  loadArr: Float32Array; // глобальный расчёт: суммарный вес, который несёт клетка (кг)
+  spanDist: Int16Array; // глобальный расчёт: расстояние до опоры (-1 — не держится)
   cam: { x: number; y: number; z: number };
   shake: number;
   msgs: Msg[];
@@ -249,6 +252,9 @@ export function createGame(): Game {
     topO: new Int16Array(WORLD_W),
     surf: new Int16Array(WORLD_W),
     water: new Uint8Array(WORLD_W * WORLD_H),
+    structDirty: true,
+    loadArr: new Float32Array(WORLD_W * WORLD_H),
+    spanDist: new Int16Array(WORLD_W * WORLD_H),
     floodLevel: -1,
     floodStage: "none",
     player: {
@@ -395,7 +401,7 @@ function breakTile(g: Game, i: number, refund: boolean, silent = false) {
   g.stats.dug++;
   spawnParticles(g, x + 0.5, y + 0.5, 5, "dust");
   mountFallCheck(g, x, y);
-  collapseCheck(g, [idxOf(x, y - 1), idxOf(x - 1, y), idxOf(x + 1, y), idxOf(x, y + 1)]);
+  g.structDirty = true; // глобальный расчёт конструкции подхватит обвалы на следующем кадре
 }
 
 // ============================================================
@@ -423,47 +429,216 @@ export function capOf(g: Game, i: number): number {
   return cap;
 }
 
-// насколько блок перегружен весом сверху (0..1) — для визуальных трещин предупреждения
+// насколько блок перегружен весом (0..1) — по ГЛОБАЛЬНОЙ нагрузке (включая
+// вес плит/пролётов, переданный на опоры), для визуальных трещин-предупреждений
 export function stressOf(g: Game, i: number): number {
   if (!g.placed.has(i)) return 0;
   const d = DEFS[g.tiles[i]];
   const cap = d.cap ?? 0;
   if (!cap || cap >= 1e8) return 0;
-  const x = i % g.W, y = Math.floor(i / g.W);
-  return clamp(stackLoadAbove(g, x, y) / cap, 0, 1);
+  const L = g.loadArr[i] || stackLoadAbove(g, i % g.W, Math.floor(i / g.W)) + (d.mass || 0);
+  return clamp(L / cap, 0, 1);
 }
 
-// закреплён ли блок. Два пути:
-//  1) нагрузка уходит вниз: цепочка несущих блоков (горизонт ≤ maxHops = пролёт,
-//     вертикаль вниз бесплатно) приводит к твёрдому телу СТРОГО НИЖЕ исходного уровня;
-//  2) подвес к природному массиву: не дальше 2 несущих блоков вверх — порода/земля.
-export function anchored(g: Game, sx: number, sy: number, maxHops: number): boolean {
-  for (let k = 1; k <= 2; k++) {
-    const yy = sy - k;
-    if (yy < 0) return true;
-    const i = idxOf(sx, yy);
-    if (!DEFS[g.tiles[i]].solid) break;
-    if (!g.placed.has(i)) return true; // природная порода над головой
+// ---------- глобальный расчёт конструкции ----------
+// После любого изменения клетки весь мир пересчитывается за один проход:
+//  1) Дейкстра стабильности: корни — природные клетки (не поставленные игроком).
+//     Поток опоры: вверх свободно (стопка), вниз свободно (подвес цепочкой любой
+//     глубины), горизонталь +1 шаг с бюджетом span принимающей клетки.
+//  2) Вес: стопки сверху вниз; нагрузка плит/пролётов (клеток без опоры снизу)
+//     переносится на крайние опоры и давит на их колонны; подвесы передают
+//     вес цепочки вверх на якорь.
+//  3) Отказы: клетки без опоры — обвал; клетки с весом выше предела — смятие.
+//     Мир пересчитывается на следующих кадрах, пока всё не уляжется.
+const scratchSat = new Uint8Array(WORLD_W * WORLD_H); // клетка сидит (сжатие снизу)
+const scratchHung = new Uint8Array(WORLD_W * WORLD_H); // клетка висит (растяжение сверху)
+const scratchRecv = new Float32Array(WORLD_W * WORLD_H); // принятый вес от пролётов/подвесов
+const scratchV = new Float32Array(WORLD_W * WORLD_H); // вес стопки над клеткой (до переноса)
+
+export function structPass(g: Game) {
+  const W = g.W, H = g.H, N = W * H;
+  const dist = g.spanDist, load = g.loadArr;
+  const sat = scratchSat, hung = scratchHung, recv = scratchRecv, vt = scratchV;
+  dist.fill(-1); load.fill(0);
+  sat.fill(0); hung.fill(0); recv.fill(0); vt.fill(0);
+  const solid = (i: number) => isSolid(g, i);
+  const nat = (i: number) => !g.placed.has(i);
+
+  // 1) Дейкстра стабильности (вёдерная очередь: дистанции — малые целые)
+  const MAXD = 16;
+  const buckets: number[][] = Array.from({ length: MAXD + 2 }, () => []);
+  for (let i = 0; i < N; i++) {
+    if (!solid(i) || g.placed.has(i)) continue;
+    dist[i] = 0; buckets[0].push(i); // природный массив — корень опоры
   }
-  const seen = new Set<number>([idxOf(sx, sy)]);
-  const q: [number, number, number][] = [[sx, sy, 0]];
-  while (q.length) {
-    const [x, y, h] = q.shift()!;
-    if (y + 1 >= g.H) return true;
-    if (y + 1 > sy && isSolid(g, idxOf(x, y + 1))) return true;
-    if (h >= maxHops) continue;
-    for (const [dx, dy] of [[1, 0], [-1, 0], [0, 1]] as const) {
-      const nx = x + dx, ny = y + dy;
-      if (nx < 0 || ny < 0 || nx >= g.W || ny >= g.H) continue;
-      const ni = idxOf(nx, ny);
-      if (seen.has(ni)) continue;
-      const d = DEFS[g.tiles[ni]];
-      if (!d.mass || !d.solid) continue; // путь только по несущим блокам
-      seen.add(ni);
-      q.push([nx, ny, dy === 0 ? h + 1 : h]);
+  for (let d = 0; d <= MAXD; d++) {
+    const b = buckets[d];
+    for (let k = 0; k < b.length; k++) {
+      const i = b[k];
+      if (dist[i] !== d) continue;
+      const x = i % W, y = Math.floor(i / W);
+      // вверх (стопка) и вниз (подвес) — бесплатно, только в поставленные клетки
+      if (y > 0) {
+        const ni = i - W;
+        if (g.placed.has(ni) && solid(ni) && (dist[ni] < 0 || dist[ni] > d)) { dist[ni] = d; buckets[d].push(ni); }
+      }
+      if (y < H - 1) {
+        const ni = i + W;
+        if (g.placed.has(ni) && solid(ni) && (dist[ni] < 0 || dist[ni] > d)) { dist[ni] = d; buckets[d].push(ni); }
+      }
+      // горизонталь — пролёт: бюджет span принимающей клетки
+      if (x > 0) {
+        const ni = i - 1;
+        const nd = d + 1;
+        if (g.placed.has(ni) && solid(ni) && nd <= (DEFS[g.tiles[ni]].span ?? 0) && (dist[ni] < 0 || dist[ni] > nd)) {
+          dist[ni] = nd; buckets[nd].push(ni);
+        }
+      }
+      if (x < W - 1) {
+        const ni = i + 1;
+        const nd = d + 1;
+        if (g.placed.has(ni) && solid(ni) && nd <= (DEFS[g.tiles[ni]].span ?? 0) && (dist[ni] < 0 || dist[ni] > nd)) {
+          dist[ni] = nd; buckets[nd].push(ni);
+        }
+      }
     }
   }
-  return false;
+
+  // кто на чём держится: сидит (сжатие снизу) / висит (растяжение сверху) / пролёт
+  for (let i = 0; i < N; i++) if (!g.placed.has(i) && solid(i)) sat[i] = 1; // природный массив
+  for (let x = 0; x < W; x++) {
+    for (let y = H - 1; y >= 0; y--) { // снизу вверх по колонке
+      const i = y * W + x;
+      if (!g.placed.has(i) || !solid(i) || dist[i] < 0) continue;
+      if (y === H - 1) { sat[i] = 1; continue; } // дно мира — опора
+      const below = i + W;
+      if (solid(below) && (nat(below) || (dist[below] >= 0 && sat[below]))) sat[i] = 1;
+    }
+  }
+  for (let i = W; i < N; i++) {
+    if (!g.placed.has(i) || !solid(i) || dist[i] < 0 || sat[i]) continue;
+    if (solid(i - W) && dist[i - W] >= 0) hung[i] = 1; // держится сверху — растяжение
+  }
+
+  // 2а) вес стопок сверху вниз (до переноса через пролёты)
+  for (let x = 0; x < W; x++) {
+    let acc = 0;
+    for (let y = 0; y < H; y++) {
+      const i = y * W + x;
+      if (!solid(i)) { acc = 0; continue; }
+      if (hung[i]) acc = 0; // растяжение: вес сверху не давит сквозь подвес
+      acc += DEFS[g.tiles[i]].mass || 0;
+      vt[i] = acc;
+    }
+  }
+
+  // 2б) пролёты: ряды клеток без опоры снизу переносят вес на крайние опоры
+  for (let y = 0; y < H; y++) {
+    let x = 0;
+    while (x < W) {
+      const i0 = y * W + x;
+      if (!(g.placed.has(i0) && solid(i0) && dist[i0] >= 0 && !sat[i0] && !hung[i0])) { x++; continue; }
+      let x1 = x;
+      while (x1 + 1 < W) {
+        const j = y * W + x1 + 1;
+        if (!(g.placed.has(j) && solid(j) && dist[j] >= 0 && !sat[j] && !hung[j])) break;
+        x1++;
+      }
+      // опоры по краям пролёта: стабильные solid-клетки (природные/сидящие/подвешенные)
+      const li = i0 - 1, ri = y * W + x1 + 1;
+      const supL = x > 0 && solid(li) && dist[li] >= 0 ? li : -1;
+      const supR = x1 < W - 1 && solid(ri) && dist[ri] >= 0 ? ri : -1;
+      if (supL >= 0 || supR >= 0) {
+        const flOf = (xx: number) => {
+          const dl = xx - x + 1, dr = x1 - xx + 1;
+          return supL >= 0 && supR >= 0 ? dr / (dl + dr) : supL >= 0 ? 1 : 0;
+        };
+        const frOf = (xx: number) => {
+          const dl = xx - x + 1, dr = x1 - xx + 1;
+          return supL >= 0 && supR >= 0 ? dl / (dl + dr) : supR >= 0 ? 1 : 0;
+        };
+        let accR = 0, sumR = 0;
+        for (let xx = x; xx <= x1; xx++) {
+          const k = y * W + xx;
+          load[k] += accR; // вес от клеток левее, идущий вправо сквозь эту
+          const fr = frOf(xx);
+          accR += vt[k] * fr;
+          sumR += vt[k] * fr;
+        }
+        let accL = 0, sumL = 0;
+        for (let xx = x1; xx >= x; xx--) {
+          const k = y * W + xx;
+          load[k] += accL; // вес от клеток правее, идущий влево сквозь эту
+          const fl = flOf(xx);
+          accL += vt[k] * fl;
+          sumL += vt[k] * fl;
+        }
+        if (supL >= 0) recv[supL] += sumL;
+        if (supR >= 0) recv[supR] += sumR;
+      }
+      x = x1 + 1;
+    }
+  }
+
+  // 2в) подвесные цепочки: звено несёт себя и всё ниже, цепь тянет якорь вниз
+  for (let i = W; i < N; i++) {
+    if (!hung[i] || !g.placed.has(i) || !solid(i)) continue;
+    if (hung[i - W] && g.placed.has(i - W)) continue; // не верх цепочки
+    const x = i % W;
+    const cells: number[] = [];
+    let j = i;
+    while (j < N && j % W === x && hung[j] && g.placed.has(j) && solid(j)) {
+      cells.push(j); j += W;
+    }
+    let suffix = 0;
+    for (let k = cells.length - 1; k >= 0; k--) {
+      suffix += (DEFS[g.tiles[cells[k]]].mass || 0) + recv[cells[k]];
+      load[cells[k]] = suffix;
+    }
+    const anchor = i - W;
+    if (anchor >= 0 && solid(anchor)) recv[anchor] += suffix;
+  }
+
+  // 2г) финальные нагрузки: стопки + принятый вес от пролётов и подвесов
+  for (let x = 0; x < W; x++) {
+    let acc = 0;
+    for (let y = 0; y < H; y++) {
+      const i = y * W + x;
+      if (!solid(i)) { acc = 0; continue; }
+      if (hung[i]) { acc = 0; continue; } // звено подвеса посчитано цепочкой
+      if (!sat[i] && dist[i] >= 0) { load[i] += recv[i]; acc = 0; continue; } // пролётная клетка: вес ушёл по горизонтали
+      acc += (DEFS[g.tiles[i]].mass || 0) + recv[i];
+      load[i] += acc;
+    }
+  }
+
+  // 3) отказы
+  const unstable: number[] = [];
+  const crushed: number[] = [];
+  for (let i = 0; i < N; i++) {
+    if (!g.placed.has(i) || !solid(i)) continue;
+    if (dist[i] < 0) { unstable.push(i); continue; }
+    const cap = capOf(g, i);
+    if (cap < 1e8 && load[i] > cap) crushed.push(i);
+  }
+  if (unstable.length) collapseCheck(g, unstable);
+  if (crushed.length) {
+    crushed.sort((a, b) => Math.floor(a / W) - Math.floor(b / W)); // сверху вниз
+    const counts = new Map<string, number>();
+    let broken = 0;
+    for (const i of crushed) {
+      if (broken >= 24) break; // смятие порциями — мир пересчитается на следующем кадре
+      const id = g.tiles[i];
+      if (id === T.AIR || id === T.BEDROCK) continue;
+      const nm = DEFS[id].name.toLowerCase();
+      counts.set(nm, (counts.get(nm) ?? 0) + 1);
+      breakTile(g, i, false, true);
+      broken++;
+    }
+    if (counts.size)
+      pushMsg(g, `ПЕРЕГРУЗКА! Смялись под весом: ${[...counts].map(([nm, n]) => n > 1 ? `${nm} ×${n}` : nm).join(", ")}.`, "bad");
+    g.shake = Math.max(g.shake, 0.4);
+  }
 }
 
 // проверка опоры при установке нового блока. Чистая функция: ничего не меняет,
@@ -533,7 +708,7 @@ export function supportCheck(g: Game, x: number, y: number, nameNew: string, mas
   }
 
   // снизу опоры нет и ничего не проламывалось — держит горизонтальный пролёт?
-  if (crush.length === 0 && spanNew > 0 && anchored(g, x, y, spanNew))
+  if (crush.length === 0 && spanNew > 0 && spanReachable(g, x, y, spanNew))
     return { ok: true, why: "", crush: [], landY: y, load: massNew + stackAbove };
   if (crush.length === 0)
     return fail(spanNew > 0
@@ -542,7 +717,26 @@ export function supportCheck(g: Game, x: number, y: number, nameNew: string, mas
   return fail("опора не выдержала — под блоком пустота до самого низа");
 }
 
-// проверка планового обвала вокруг разрушенных клеток
+// достижима ли опора для НОВОГО блока с пролётом span: соседняя стабильная
+// клетка, у которой до природной опоры не дальше span-1 шагов (по глобальной
+// карте расстояний spanDist — она отражает всю конструкцию мира)
+function spanReachable(g: Game, x: number, y: number, span: number): boolean {
+  if (y + 1 >= g.H) return true; // дно мира
+  if (g.structDirty) { structPass(g); g.structDirty = false; } // свежая карта
+  let best = Infinity;
+  if (x > 0) {
+    const d = g.spanDist[idxOf(x - 1, y)];
+    if (d >= 0 && d + 1 < best) best = d + 1;
+  }
+  if (x < g.W - 1) {
+    const d = g.spanDist[idxOf(x + 1, y)];
+    if (d >= 0 && d + 1 < best) best = d + 1;
+  }
+  return best <= span;
+}
+
+// плановый обвал: клетки, признанные глобальным расчётом не держащимися
+// (каскад продолжается на следующих кадрах — breakTile поднимает structDirty)
 function collapseCheck(g: Game, seeds: number[]) {
   if (g.collapsing) return;
   g.collapsing = true;
@@ -555,7 +749,6 @@ function collapseCheck(g: Game, seeds: number[]) {
       const d = DEFS[id];
       if (!d.mass || !d.solid) continue;
       const x = i % g.W, y = Math.floor(i / g.W);
-      if (anchored(g, x, y, d.span ?? 0)) continue;
       const dmg = Math.min(55, (d.mass ?? 0) / 120);
       const p = g.player;
       if (Math.hypot(p.x - (x + 0.5), (p.y - 0.9) - (y + 0.5)) < 2.2)
@@ -569,7 +762,6 @@ function collapseCheck(g: Game, seeds: number[]) {
       breakTile(g, i, false, true);
       fallen++;
       g.shake = Math.max(g.shake, 0.35);
-      q.push(idxOf(x, y - 1), idxOf(x - 1, y), idxOf(x + 1, y), idxOf(x, y + 1));
     }
   } finally { g.collapsing = false; }
   if (fallen > 0)
@@ -805,6 +997,7 @@ export function placeAt(g: Game, wx: number, wy: number, force?: ItemId): boolea
   g.placed.add(i);
   recomputeColumn(g, x);
   g.dirtySeal = true; g.dirtyPower = true;
+  g.structDirty = true;
   g.stats.placed++;
   return true;
 }
@@ -853,6 +1046,7 @@ export function interact(g: Game) {
     if (bm) {
       bm.open = !bm.open;
       g.dirtySeal = true;
+      g.structDirty = true; // открытая дверь больше не держит то, что на ней стояло
       pushMsg(g, bm.open ? "Открыто." : "Закрыто.", "info");
     }
   } else if (n.kind === "generator" && m) {
@@ -1786,6 +1980,7 @@ export function frameUpdate(g: Game, dtReal: number, speed: number) {
   g.timers.netT -= dt;
   if (g.timers.netT <= 0 || g.dirtyPower) { powerScan(g); ventScan(g); g.timers.netT = 1; g.dirtyPower = false; }
   if (g.dirtySeal) { sealScan(g); g.dirtySeal = false; }
+  if (g.structDirty && !g.collapsing) { structPass(g); g.structDirty = false; }
   g.timers.waterT -= dt;
   if (g.timers.waterT <= 0) {
     g.timers.waterT = 0.45;
