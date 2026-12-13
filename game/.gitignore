@@ -1,9 +1,0 @@
-node_modules/
-.next/
-out/
-*.tsbuildinfo
-.DS_Store
-tool-results/
-tool-results/
-tsconfig.tsbuildinfo
-scripts/server_nocache.py
