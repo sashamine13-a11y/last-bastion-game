@@ -2080,16 +2080,12 @@ function stepPhysics(g: Game, dt: number) {
   inp.uPrev = inp.u;
   inp.jumpCoyote = p.onGround ? 0.12 : Math.max(0, inp.jumpCoyote - dt);
   const wantJump = inp.jumpBuffer > 0 && climbVy === null;
-  const wasGround = p.onGround;
-  const preVy = p.vy;
+  // урон от падения отключён (по решению геймдизайна)
   moveBody(g, p, dt, wish, wantJump, 0.36, 1.7, climbVy, inp.jumpCoyote > 0, g.autoJump);
   if (wantJump && p.vy < 0) {
     inp.jumpBuffer = 0;
     inp.jumpCoyote = 0;
   }
-  // урон от падения
-  if (p.onGround && !wasGround && preVy > 20)
-    hurtPlayer(g, (preVy - 20) * 4.5, "падение с высоты");
   if (wish !== 0) p.facing = Math.sign(wish);
   p.vx = wish;
   p.anim += Math.abs(wish) * dt * 1.4;

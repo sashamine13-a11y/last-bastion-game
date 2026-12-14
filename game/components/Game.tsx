@@ -273,9 +273,9 @@ export default function Game() {
     canvas.addEventListener("wheel", wheelH, { passive: false });
 
     // сенсорное управление: жесты.
-    // СТРОЙ: один палец — перенос игрока, короткий тап — поставить блок;
-    // КОП/ЭЛ/ТРУБ: удержание пальца — копать / тянуть кабель / тянуть трубу;
-    // два пальца — щипок-зум
+    // перемещение — кнопками (◀ ▶ ▼ слева, ↑ справа); палец — только прицел;
+    // СТРОЙ: короткий тап — поставить блок; КОП: удержание — копать;
+    // ЭЛ/ТРУБ: тапы — маршрут; два пальца — щипок-зум
     const touchToWorld = (t: Touch) => {
       const gg = gameRef.current;
       if (!gg) return;
@@ -285,8 +285,8 @@ export default function Game() {
       gg.input.wx = gg.cam.x + (gg.input.mx - r.width / 2) / (TILE * gg.cam.z);
       gg.input.wy = gg.cam.y + (gg.input.my - r.height / 2) / (TILE * gg.cam.z);
     };
-    let pan: { id: number; sx: number; sy: number; wx: number; wy: number; moved: boolean; t0: number } | null = null;
     let pinch: { d0: number; z0: number } | null = null;
+    let touchT0 = 0; // время начала касания — для различения тапа и ведения пальца
     const onTouchStart = (e: TouchEvent) => {
       const gg = gameRef.current;
       if (!gg) return;
@@ -295,11 +295,11 @@ export default function Game() {
         const a = e.touches[0], b = e.touches[1];
         pinch = { d0: Math.hypot(a.clientX - b.clientX, a.clientY - b.clientY), z0: gg.cam.z };
         gg.input.mouseDown = false;
-        pan = null;
         return;
       }
       const t = e.changedTouches[0];
       if (!t) return;
+      touchT0 = performance.now();
       touchToWorld(t);
       const m = modeRef.current;
       if (m === "dig") {
@@ -312,8 +312,7 @@ export default function Game() {
         else startRoute(gg, gg.input.wx ?? 0, gg.input.wy ?? 0);
         gg.input.mouseDown = false;
       } else {
-        pan = { id: t.identifier, sx: t.clientX, sy: t.clientY, wx: gg.player.x, wy: gg.player.y, moved: false, t0: performance.now() };
-        gg.input.mouseDown = false;
+        gg.input.mouseDown = false; // прицел уже обновлён в touchToWorld
       }
       bump();
     };
@@ -338,12 +337,7 @@ export default function Game() {
         touchToWorld(t); // ведёт палец — предпросмотр маршрута следует за ним
         return;
       }
-      if (!pan || t.identifier !== pan.id) return;
-      const dx = t.clientX - pan.sx, dy = t.clientY - pan.sy;
-      if (Math.abs(dx) + Math.abs(dy) > 6) pan.moved = true;
-      gg.player.x = clamp(pan.wx - dx / (TILE * gg.cam.z), 1.5, gg.W - 1.5);
-      gg.player.y = clamp(pan.wy - dy / (TILE * gg.cam.z), 2, gg.H - 0.5);
-      touchToWorld(t);
+      if (m === "build") touchToWorld(t); // палец ведёт прицел (курсор/предпросмотр блока)
     };
     const onTouchEnd = (e: TouchEvent) => {
       const gg = gameRef.current;
@@ -351,24 +345,18 @@ export default function Game() {
       if (e.touches.length < 2) pinch = null;
       if (e.touches.length === 0) {
         gg.input.mouseDown = false;
-        const p0 = pan;
-        pan = null;
-        if (p0 && !p0.moved && performance.now() - p0.t0 < 350) {
-          const t = e.changedTouches[0];
-          if (t) touchToWorld(t);
-          const m = modeRef.current;
-          if (gg.sel === "shotgun" && m === "build") shootOnce(gg);
-          else if (m === "build" && gg.sel !== "hand" && ITEMS[gg.sel as ItemId]?.place) {
-            placeAt(gg, gg.input.wx ?? 0, gg.input.wy ?? 0);
-            playSound("build");
-          }
-          bump();
-        }
-      } else if (modeRef.current === "build") {
-        const t = e.touches[0];
+        const t = e.changedTouches[0];
         if (t) {
           touchToWorld(t);
-          pan = { id: t.identifier, sx: t.clientX, sy: t.clientY, wx: gg.player.x, wy: gg.player.y, moved: true, t0: performance.now() };
+          const m = modeRef.current;
+          const dtMs = performance.now() - touchT0;
+          if (dtMs < 350) {
+            if (gg.sel === "shotgun" && m === "build") shootOnce(gg);
+            else if (m === "build" && gg.sel !== "hand" && ITEMS[gg.sel as ItemId]?.place) {
+              placeAt(gg, gg.input.wx ?? 0, gg.input.wy ?? 0);
+              playSound("build");
+            }
+          }
         }
       }
     };
@@ -717,21 +705,50 @@ export default function Game() {
 
       {/* сенсорное управление */}
       {touchMode && !paused && !over && (
-        <div className="touch-btns">
-          <button className="tbtn" onClick={() => { interact(g); playSound("click"); bump(); }}>E</button>
-          <button className="tbtn" onClick={() => setShopOpen((v) => !v)}>B</button>
-          <button className="tbtn" onPointerDown={(e) => { e.preventDefault(); g.input.u = true; }} onPointerUp={() => { g.input.u = false; }} onPointerCancel={() => { g.input.u = false; }}>↑</button>
-          <div className="mode-grid">
-            {MODES.map((m) => (
-              <button
-                key={m.id}
-                className={`tbtn tbtn-mode ${mode === m.id ? "tbtn-on" : ""}`}
-                onClick={() => { setModeSafe(m.id); bump(); }}
-                title={m.hint}
-              >{m.id === "build" ? "СТРОЙКА" : m.label}</button>
-            ))}
+        <>
+          {/* перемещение: слева — крестовина, удержание = идти/спускаться */}
+          <div className="move-pad">
+            <button
+              className="tbtn"
+              aria-label="влево"
+              onPointerDown={(e) => { e.preventDefault(); (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId); g.input.l = true; }}
+              onPointerUp={() => { g.input.l = false; }}
+              onPointerCancel={() => { g.input.l = false; }}
+              onLostPointerCapture={() => { g.input.l = false; }}
+            >◀</button>
+            <button
+              className="tbtn"
+              aria-label="вниз"
+              onPointerDown={(e) => { e.preventDefault(); (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId); g.input.d = true; }}
+              onPointerUp={() => { g.input.d = false; }}
+              onPointerCancel={() => { g.input.d = false; }}
+              onLostPointerCapture={() => { g.input.d = false; }}
+            >▼</button>
+            <button
+              className="tbtn"
+              aria-label="вправо"
+              onPointerDown={(e) => { e.preventDefault(); (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId); g.input.r = true; }}
+              onPointerUp={() => { g.input.r = false; }}
+              onPointerCancel={() => { g.input.r = false; }}
+              onLostPointerCapture={() => { g.input.r = false; }}
+            >▶</button>
           </div>
-        </div>
+          <div className="touch-btns">
+            <button className="tbtn" onClick={() => { interact(g); playSound("click"); bump(); }}>E</button>
+            <button className="tbtn" onClick={() => setShopOpen((v) => !v)}>B</button>
+            <button className="tbtn tbtn-jump" onPointerDown={(e) => { e.preventDefault(); (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId); g.input.u = true; }} onPointerUp={() => { g.input.u = false; }} onPointerCancel={() => { g.input.u = false; }} onLostPointerCapture={() => { g.input.u = false; }}>↑</button>
+            <div className="mode-grid">
+              {MODES.map((m) => (
+                <button
+                  key={m.id}
+                  className={`tbtn tbtn-mode ${mode === m.id ? "tbtn-on" : ""}`}
+                  onClick={() => { setModeSafe(m.id); bump(); }}
+                  title={m.hint}
+                >{m.id === "build" ? "СТРОЙКА" : m.label}</button>
+              ))}
+            </div>
+          </div>
+        </>
       )}
 
       {/* магазин */}
@@ -786,8 +803,9 @@ export default function Game() {
                 ПКМ или E — двери и устройства под курсором<br />
                 Z/X — строительство / копание. Выберите кабелеукладчик или трубоукладчик в хотбаре, чтобы начать прокладку.<br />
                 B — снабжение, 1–9 — быстрый слот, колесо — масштаб, Esc — пауза<br />
-                На сенсорном экране: ведите пальцем — перенос игрока, щипок — зум,<br />
-                короткий тап — поставить блок; кнопка ↑ — прыжок, удержание в режиме копания — работать инструментом</div>
+                На сенсорном экране: кнопки ◀ ▶ ▼ слева и ↑ справа — движение и прыжок,<br />
+                тап по полю — прицел/поставить блок, удержание в режиме КОП — работать инструментом,<br />
+                щипок двумя пальцами — зум</div>
               <div><b>Обустройство убежища</b><br />
                 Копайте котлован (лопата — земля, кирка — камень). Стены, крыша и вход ставятся вручную.<br />
                 Дверь ставится на 2 м высоты, открывается на E. Люк — полная герметичность.<br />

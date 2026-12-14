@@ -457,6 +457,14 @@ html, body {
 ::-webkit-scrollbar-track { background: transparent; }
 
 /* ---------- сенсорное управление ---------- */
+.move-pad {
+  position: absolute;
+  left: calc(14px + env(safe-area-inset-left, 0px));
+  bottom: calc(96px + env(safe-area-inset-bottom, 0px));
+  display: flex; gap: 10px; z-index: 30;
+}
+.move-pad .tbtn { width: 64px; height: 64px; font-size: 20px; }
+.tbtn-jump { width: 68px; height: 68px; border-color: rgba(140, 190, 140, 0.55); }
 .touch-btns {
   position: absolute;
   right: calc(16px + env(safe-area-inset-right, 0px));
@@ -506,6 +514,9 @@ html, body {
   .slot-name { font-size: 10.5px; }
   .msg { font-size: 11px; padding: 3px 8px; }
   .tbtn { width: 56px; height: 56px; font-size: 19px; }
+  .move-pad { bottom: 92px; gap: 8px; }
+  .move-pad .tbtn { width: 58px; height: 58px; font-size: 18px; }
+  .tbtn-jump { width: 62px; height: 62px; }
   .tbtn-mode { width: 64px; height: 44px; border-radius: 10px; font-size: 12.5px; letter-spacing: 0.5px; }
   .mode-grid { gap: 6px; }
   .tbtn-dig { font-size: 12.5px; }
