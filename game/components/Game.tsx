@@ -188,6 +188,7 @@ export default function Game() {
   const newRound = useCallback(() => {
     gameRef.current = createGame();
     gameRef.current.autoJump = settings.autoJump;
+    (window as unknown as { __g?: unknown }).__g = gameRef.current; // дев-хук для тестов/отладки
     setShopOpen(false);
     setHelpOpen(false);
     setPaused(false);
@@ -831,15 +832,17 @@ export default function Game() {
                       <div className="shop-item-desc">{ITEMS[id].desc.replace(/\.$/, "")}{specLine(id) ? ` · ${specLine(id)}` : ""}</div>
                     </div>
                     <div className="shop-item-buy">
-                      <div className="shop-item-price">{fmtMoney(price)} ₽{itemPer(id) > 1 ? <span className="shop-unit"> / {itemPer(id) === 1000 ? "м³" : itemPer(id) === 10 ? "1 м" : "шт"}</span> : ""}</div>
+                      <div className="shop-item-price">{fmtMoney(price)} ₽{itemPer(id) > 1 ? <span className="shop-unit"> / {itemPer(id) === 1000 ? "м³" : itemPer(id) >= 10 ? "1 м" : "шт"}</span> : ""}</div>
                       <div className="shop-item-btns">
                         {(() => {
                           const per = itemPer(id);
-                          const opts = per >= 100 ? [100, 1000] : per >= 10 ? [10, 100] : [1, 10];
+                          // материалы «за метр» — покупка целыми метрами; сыпучие — как раньше
+                          const opts = per === 1000 ? [100, 1000] : per >= 10 ? [per, per * 10] : [1, 10];
+                          const lbl = (n: number) => per >= 10 && per !== 1000 ? (n === per ? "1 м" : "10 м") : `×${n}`;
                           return opts.map((n) => {
                             const can = g.money >= Math.ceil(priceOf(g, id) * n / per);
                             return (
-                              <button key={n} className="btn btn-tiny" disabled={!can} onClick={() => buyItem(g, id, n)}>×{n}</button>
+                              <button key={n} className="btn btn-tiny" disabled={!can} onClick={() => buyItem(g, id, n)}>{lbl(n)}</button>
                             );
                           });
                         })()}

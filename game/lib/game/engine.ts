@@ -149,7 +149,8 @@ export interface Game {
   loadArr: Float32Array; // глобальный расчёт: суммарный вес, который несёт клетка (кг)
   spanDist: Int16Array; // глобальный расчёт: расстояние до опоры (-1 — не держится)
   rect: { x0: number; y0: number; x1: number; y1: number } | null; // растягиваемый прямоугольник стройки
-  tileVer: number; // версия мира для кэша чанков рендера
+  tileVer: number; // версия мира (счётчик изменений)
+  dirtyChunks: Set<number>; // чанки рендера, требующие перезапекания (номер = cy*64+cx)
   cam: { x: number; y: number; z: number };
   shake: number;
   msgs: Msg[];
@@ -216,13 +217,30 @@ export function pushMsg(g: Game, text: string, kind: Msg["kind"] = "info") {
   if (g.msgs.length > 60) g.msgs.splice(0, g.msgs.length - 60);
 }
 
+function markDirty(g: Game, x: number, y: number) {
+  // клетка + 4 соседа: фаски соседних блоков пекутся в соседние чанки
+  for (let k = 0; k < 5; k++) {
+    const nx = x + (k === 1 ? 1 : k === 2 ? -1 : 0);
+    const ny = y + (k === 3 ? 1 : k === 4 ? -1 : 0);
+    if (nx < 0 || ny < 0 || nx >= g.W || ny >= g.H) continue;
+    g.dirtyChunks.add((ny >> 5) * 64 + (nx >> 5));
+  }
+}
+
 function recomputeColumn(g: Game, x: number) {
   let found = g.H;
   for (let y = 0; y < g.H; y++) {
     const id = g.tiles[idxOf(x, y)];
     if (DEFS[id].solid || id === T.GLASS || id === T.TREE) { found = y; break; }
   }
+  const old = g.topO[x];
+  if (old === found) return;
   g.topO[x] = found;
+  // фон пещер рисуется от topO вниз: при смене границы меняются только чанки
+  // между старой и новой отметкой
+  const cx = x >> 5;
+  for (let cy = Math.min(old, found) >> 5, e = Math.max(old, found) >> 5; cy <= e; cy++)
+    g.dirtyChunks.add(cy * 64 + cx);
 }
 
 // ---------- генерация мира ----------
@@ -261,22 +279,28 @@ function genWorld(g: Game) {
         if (dx * dx + dy * dy <= 1) g.tiles[idxOf(x, y)] = T.AIR;
       }
   }
-  // деревья
+  // деревья: ствол + пышная КРУГЛАЯ крона — гладкий эллипс с чуть рваной кромкой
+  // (шум по решётке 3×3 клетки), без щели посередине
   for (let x = 60; x < g.W - 60; x++) {
     if (Math.random() >= 0.11) continue;
     const hy = g.surf[x];
     if (tileAt(g, x, hy) !== T.GRASS) continue;
     const h = irnd(40, 70);
     let ok = true;
-    for (let y = hy - h - 20; y < hy; y++) if (tileAt(g, x, y) !== T.AIR) ok = false;
+    for (let y = hy - h - 40; y < hy; y++) if (tileAt(g, x, y) !== T.AIR) ok = false;
     if (!ok) continue;
     for (let y = hy - h; y < hy; y++) { g.tiles[idxOf(x, y)] = T.TREE; g.hpArr[idxOf(x, y)] = cellHp(T.TREE); }
-    for (let dy = -20; dy <= 10; dy++)
-      for (let dx = -20; dx <= 20; dx++) {
-        if (dx === 0 || Math.abs(dx) + Math.abs(dy) > 30) continue;
-        const lx = x + dx, ly = hy - h - 10 + dy;
+    const cy0 = hy - h - 9;
+    const rx = irnd(19, 27), ry = irnd(13, 18);
+    const ph = Math.random() * 100;
+    for (let dy = -ry - 6; dy <= ry + 6; dy++)
+      for (let dx = -rx - 6; dx <= rx + 6; dx++) {
+        const lx = x + dx, ly = cy0 + dy;
         if (lx < 0 || ly < 0 || lx >= g.W || ly >= g.H) continue;
-        if (tileAt(g, lx, ly) === T.AIR) {
+        if (tileAt(g, lx, ly) !== T.AIR) continue; // ствол и чужие кроны не затираем
+        const e = (dx * dx) / (rx * rx) + (dy * dy) / (ry * ry);
+        const nz = Math.abs(Math.sin((Math.floor(lx / 3) * 12.9898 + Math.floor(ly / 3) * 78.233 + ph) * 43758.5453) % 1);
+        if (e <= 0.8 + nz * 0.28) {
           g.tiles[idxOf(lx, ly)] = T.LEAF;
           g.hpArr[idxOf(lx, ly)] = cellHp(T.LEAF);
         }
@@ -325,6 +349,7 @@ export function createGame(): Game {
     cam: { x: 0, y: 0, z: 0.3 },
     rect: null,
     tileVer: 0,
+    dirtyChunks: new Set(),
     shake: 0,
     msgs: [], msgId: 0,
     input: { l: false, r: false, u: false, d: false, uPrev: false, jumpBuffer: 0, jumpCoyote: 0, mx: 0, my: 0, cw: 800, ch: 600, mouseDown: false, rDown: false },
@@ -445,15 +470,20 @@ function breakTile(g: Game, i: number, refund: boolean, silent = false) {
   if (rootIdx >= 0) {
     const rm = g.meta.get(rootIdx);
     const cells = rm?.cells ?? [rootIdx];
+    // возврат: инвентарь хранит КЛЕТКИ. Для метровых предметов (подпорки/лестницы,
+    // per>1) возвращаем все клетки элемента; для штучных (двери/люк) — одну штуку
+    const per = def.item ? ITEMS[def.item as ItemId]?.per ?? 0 : 0;
+    const refundN = per > 1 ? cells.length : 1;
     for (const c of cells) {
       g.tiles[c] = T.AIR;
       g.meta.delete(c);
       g.placed.delete(c);
       g.water[c] = 0;
+      markDirty(g, c % g.W, Math.floor(c / g.W));
       recomputeColumn(g, c % g.W);
     }
     g.tileVer++;
-    if (refund && def.item) g.inv[def.item] = (g.inv[def.item] ?? 0) + 1;
+    if (refund && def.item) g.inv[def.item] = (g.inv[def.item] ?? 0) + refundN;
     g.dirtySeal = true; g.dirtyPower = true;
     g.stats.dug++;
     g.structDirty = true;
@@ -469,6 +499,7 @@ function breakTile(g: Game, i: number, refund: boolean, silent = false) {
   g.meta.delete(i);
   g.water[i] = 0;
   g.placed.delete(i);
+  markDirty(g, x, y);
   recomputeColumn(g, x);
   g.tileVer++;
   g.dirtySeal = true; g.dirtyPower = true;
@@ -960,17 +991,54 @@ export function loadProbe(g: Game): { text: string; bad: boolean } | null {
 export function rectItemOk(item: string): boolean {
   const def = ITEMS[item as ItemId];
   if (!def?.place || def.mount) return false;
-  return STRUCT_IDS.has(def.place);
+  return STRUCT_IDS.has(def.place) || def.place === T.LADDER || def.place === T.LADDER_STEEL;
 }
 
 export interface RectResult { placed: number; total: number; far: number; }
 
+// примыкающий элемент того же типа: ряд над верхом или под низом данных клеток
+// (для слияния подпорок/лестниц в одну стойку)
+function elementAdjRoot(g: Game, cells: number[], placeId: number): number | null {
+  const W = g.W;
+  const topY = Math.floor(cells[0] / W), botY = Math.floor(cells[cells.length - 1] / W);
+  const cols: number[] = [];
+  for (const c of cells) { const cx = c % W; if (!cols.includes(cx)) cols.push(cx); }
+  const findInRow = (row: number): number | null => {
+    for (const cx of cols) {
+      const i = row * W + cx;
+      if (g.tiles[i] !== placeId) continue;
+      const m = g.meta.get(i);
+      const r = m?.root !== undefined ? m.root : m?.cells ? i : -1;
+      if (r >= 0) return r;
+    }
+    return null;
+  };
+  if (topY > 0) { const r = findInRow(topY - 1); if (r !== null) return r; }
+  if (botY < g.H - 1) { const r = findInRow(botY + 1); if (r !== null) return r; }
+  return null;
+}
+
+function mergeIntoElement(g: Game, root: number, cells: number[]) {
+  const rm = g.meta.get(root);
+  if (!rm?.cells) return;
+  for (const c of cells) g.meta.set(c, { root });
+  rm.cells = [...rm.cells, ...cells].sort((a, b) => a - b);
+}
+
+// ширина «предметного» элемента (подпорки/лестницы) в клетках; 0 — обычный материал
+const unitFootOf = (placeId: number): number =>
+  placeId === T.LADDER || placeId === T.LADDER_STEEL || PROP_IDS.has(placeId)
+    ? DEFS[placeId].foot?.[0] ?? 1 : 0;
+
 // прямоугольная заливка: столбцы снизу вверх; проверка опор — глобальным расчётом
-// (неподдержанные клетки честно обвалятся), материал берётся из инвентаря
+// (неподдержанные клетки честно обвалятся), материал берётся из инвентаря.
+// Подпорки и лестницы ставятся прогонами по столбцам кратно их ширине; каждый
+// непрерывный прогон — ОДИН элемент, примыкающие сливаются в одну стойку
 export function placeRect(g: Game, item: ItemId, ax: number, ay: number, bx: number, by: number): RectResult {
   const def = ITEMS[item];
   const placeId = def?.place;
-  if (!placeId || def.mount || !STRUCT_IDS.has(placeId)) return { placed: 0, total: 0, far: 0 };
+  if (!placeId || def.mount || !(STRUCT_IDS.has(placeId) || placeId === T.LADDER || placeId === T.LADDER_STEEL))
+    return { placed: 0, total: 0, far: 0 };
   const x0 = clamp(Math.floor(Math.min(ax, bx)), 0, g.W - 1);
   const x1 = clamp(Math.floor(Math.max(ax, bx)), 0, g.W - 1);
   const y0 = clamp(Math.floor(Math.min(ay, by)), 0, g.H - 1);
@@ -978,33 +1046,78 @@ export function placeRect(g: Game, item: ItemId, ax: number, ay: number, bx: num
   const total = (x1 - x0 + 1) * (y1 - y0 + 1);
   let placed = 0, far = 0;
   const cols: number[] = [];
-  for (let x = x0; x <= x1; x++) {
-    let colTouched = false;
-    for (let y = y1; y >= y0; y--) { // снизу вверх
-      const i = idxOf(x, y);
-      const cur = g.tiles[i];
-      if (cur !== T.AIR && cur !== T.LEAF) continue;
-      if (g.water[i]) continue;
-      if (distToPlayer(g, x + 0.5, y + 0.5) > REACH) { far++; continue; }
-      if ((g.inv[item] ?? 0) <= 0) {
-        x = x1 + 1; // материал кончился — останавливаемся
-        break;
+  const fw = unitFootOf(placeId);
+  if (fw > 0) {
+    // предметные элементы: прогоны по столбцам; узкий прямоугольник (линия)
+    // ставит один прогон от левого края — вертикальное растягивание работает
+    const lastX = Math.max(x1, x0 + fw - 1);
+    for (let cx = x0; cx + fw - 1 <= lastX; cx += fw) {
+      let run: number[] = [];
+      const flush = () => {
+        if (!run.length) return;
+        run.sort((a, b) => a - b); // корень — верхняя клетка, как в placeAt
+        for (const c of run) {
+          g.tiles[c] = placeId;
+          g.hpArr[c] = cellHp(placeId);
+          if (g.mount[c]) removeMount(g, c, true, "all", true);
+          g.placed.add(c);
+          g.stats.placed++;
+          markDirty(g, c % g.W, Math.floor(c / g.W));
+        }
+        const adj = elementAdjRoot(g, run, placeId);
+        if (adj !== null && g.meta.get(adj)?.cells) mergeIntoElement(g, adj, run);
+        else for (const c of run) g.meta.set(c, c === run[0] ? { cells: [...run] } : { root: run[0] });
+        run = [];
+      };
+      for (let y = y1; y >= y0; y--) { // снизу вверх
+        const row: number[] = [];
+        let blocked = false;
+        for (let fx = cx; fx < cx + fw; fx++) {
+          const i = idxOf(fx, y);
+          const cur = g.tiles[i];
+          if (cur !== T.AIR && cur !== T.LEAF) { blocked = true; break; }
+          if (g.water[i]) { blocked = true; break; }
+          if (distToPlayer(g, fx + 0.5, y + 0.5) > REACH) { far++; blocked = true; break; }
+          row.push(i);
+        }
+        if (blocked) { flush(); continue; }
+        if ((g.inv[item] ?? 0) < fw) { flush(); break; } // материал кончился
+        for (const i of row) g.inv[item] = (g.inv[item] ?? 0) - 1;
+        placed += row.length;
+        if (!cols.includes(cx)) cols.push(cx);
+        run.push(...row);
       }
-      g.tiles[i] = placeId;
-      g.hpArr[i] = cellHp(placeId);
-      g.inv[item] = (g.inv[item] ?? 0) - 1;
-      if (g.mount[i]) removeMount(g, i, true, "all", true);
-      g.placed.add(i);
-      g.stats.placed++;
-      placed++;
-      colTouched = true;
+      flush();
     }
-    if (colTouched) cols.push(x);
-    if ((g.inv[item] ?? 0) <= 0) break;
+  } else {
+    for (let x = x0; x <= x1; x++) {
+      let colTouched = false;
+      for (let y = y1; y >= y0; y--) { // снизу вверх
+        const i = idxOf(x, y);
+        const cur = g.tiles[i];
+        if (cur !== T.AIR && cur !== T.LEAF) continue;
+        if (g.water[i]) continue;
+        if (distToPlayer(g, x + 0.5, y + 0.5) > REACH) { far++; continue; }
+        if ((g.inv[item] ?? 0) <= 0) {
+          x = x1 + 1; // материал кончился — останавливаемся
+          break;
+        }
+        g.tiles[i] = placeId;
+        g.hpArr[i] = cellHp(placeId);
+        g.inv[item] = (g.inv[item] ?? 0) - 1;
+        if (g.mount[i]) removeMount(g, i, true, "all", true);
+        g.placed.add(i);
+        markDirty(g, x, y);
+        g.stats.placed++;
+        placed++;
+        colTouched = true;
+      }
+      if (colTouched) cols.push(x);
+      if ((g.inv[item] ?? 0) <= 0) break;
+    }
   }
   for (const c of cols) recomputeColumn(g, c);
   if (placed > 0) {
-    g.tileVer++;
     g.structDirty = true;
     g.dirtySeal = true; g.dirtyPower = true;
     const w = ((x1 - x0 + 1) / M2T).toFixed(1).replace(".", ",");
@@ -1064,14 +1177,15 @@ export function canPlaceAt(g: Game, wx: number, wy: number, force?: ItemId): { o
 
   const placeId = def.place;
   const d = DEFS[placeId];
-  // габаритные устройства (двери, люк, приборы): проверяем весь прямоугольник.
-  // стоячие устройства — якорь ЛЕВЫЙ НИЖНИЙ (растут вверх от клика),
-  // люк — якорь ЛЕВЫЙ ВЕРХНИЙ (уходит вниз, в пол)
+  // габаритные устройства и предметные элементы (двери, люк, подпорки, лестницы):
+  // проверяем весь прямоугольник. Стоячие устройства — якорь ЛЕВЫЙ НИЖНИЙ
+  // (растут вверх от клетки клика), люк — якорь ЛЕВЫЙ ВЕРХНИЙ (уходит вниз, в пол)
   const foot = d.foot ?? [1, 1];
   if (foot[0] > 1 || foot[1] > 1) {
     const ax = x, ay = placeId === T.HATCH ? y : y - foot[1] + 1;
+    const isLadderT = placeId === T.LADDER || placeId === T.LADDER_STEEL;
+    const isPropT = isProp(placeId);
     let airOk = true, water = false;
-    let frameTouch = false;
     for (let fy = ay; fy < ay + foot[1] && airOk; fy++)
       for (let fx = ax; fx < ax + foot[0]; fx++) {
         if (fx < 0 || fy < 0 || fx >= g.W || fy >= g.H) return { ok: false, why: "за границей" };
@@ -1080,16 +1194,30 @@ export function canPlaceAt(g: Game, wx: number, wy: number, force?: ItemId): { o
         if (tid !== T.AIR && tid !== T.LEAF) { airOk = false; break; }
         if (g.water[ci]) water = true;
       }
-    if (!airOk) return { ok: false, why: placeId === T.HATCH ? "нужно 90×90 см свободного места" : placeId === T.STEELDOOR || placeId === T.DOOR ? "нужен проём 90×200 см" : "нужно место под габарит" };
+    if (!airOk) return { ok: false, why: placeId === T.HATCH ? "нужно 90×90 см свободного места" : placeId === T.STEELDOOR || placeId === T.DOOR ? "нужен проём 90×200 см" : isLadderT ? "нужно 40×100 см свободного места" : isPropT ? "нужно 20×100 см свободного места" : "нужно место под габарит" };
     if (water) return { ok: false, why: "вода" };
-    // рама: хотя бы одна несущая клетка по периметру (двери/люк не считаются)
-    for (let fy = ay - 1; fy <= ay + foot[1] && !frameTouch; fy++)
-      for (let fx = ax - 1; fx <= ax + foot[0]; fx++) {
-        if (fx < 0 || fy < 0 || fx >= g.W || fy >= g.H) continue;
-        const tid = g.tiles[idxOf(fx, fy)];
-        if ((isSolid(g, idxOf(fx, fy)) || isProp(tid)) && !isFrame(tid)) { frameTouch = true; break; }
+    if (isPropT) {
+      // подпорка работает на сжатие: под подошвой хотя бы одна несущая клетка
+      let sup = false;
+      for (let fx = ax; fx < ax + foot[0]; fx++) {
+        const by = ay + foot[1];
+        if (by >= g.H) { sup = true; break; } // дно мира
+        const bi = idxOf(fx, by);
+        const bid = g.tiles[bi];
+        if (!isFrame(bid) && (isSolid(g, bi) || isProp(bid))) { sup = true; break; }
       }
-    if (!frameTouch) return { ok: false, why: "нужна рама: хотя бы одна стена или опора рядом" };
+      if (!sup) return { ok: false, why: "подпорке нужна опора снизу — она работает только на сжатие" };
+    } else if (!isLadderT) {
+      // рама: хотя бы одна несущая клетка по периметру (двери/люк не считаются)
+      let frameTouch = false;
+      for (let fy = ay - 1; fy <= ay + foot[1] && !frameTouch; fy++)
+        for (let fx = ax - 1; fx <= ax + foot[0]; fx++) {
+          if (fx < 0 || fy < 0 || fx >= g.W || fy >= g.H) continue;
+          const tid = g.tiles[idxOf(fx, fy)];
+          if ((isSolid(g, idxOf(fx, fy)) || isProp(tid)) && !isFrame(tid)) { frameTouch = true; break; }
+        }
+      if (!frameTouch) return { ok: false, why: "нужна рама: хотя бы одна стена или опора рядом" };
+    }
     if ((placeId === T.SOLAR || placeId === T.SOLAR2) && !isSky(g, ax, ay))
       return { ok: false, why: "панелям нужно открытое небо" };
     return { ok: true, why: "" };
@@ -1172,6 +1300,7 @@ export function placeAt(g: Game, wx: number, wy: number, force?: ItemId): boolea
       g.tiles[c] = placeId;
       g.hpArr[c] = cellHp(placeId);
       g.placed.add(c);
+      markDirty(g, c % g.W, Math.floor(c / g.W));
       const rm = g.mount[c];
       if (rm) removeMount(g, c, true, "all", true);
       g.meta.set(c, c === cells[0] ? { cells } : { root: cells[0] });
@@ -1184,6 +1313,15 @@ export function placeAt(g: Game, wx: number, wy: number, force?: ItemId): boolea
     if (placeId === T.STOVE || placeId === T.CAMPFIRE) rootMeta.on = true;
     if (placeId === T.WINDGEN) rootMeta.on = true;
     if (placeId === T.DOOR || placeId === T.STEELDOOR || placeId === T.HATCH) rootMeta.open = false;
+    // предметные элементы (подпорки/лестницы): примыкающие по вертикали
+    // сливаются в один элемент — общая длина, общий демонтаж
+    if (!d.device) {
+      const adj = elementAdjRoot(g, cells, placeId);
+      if (adj !== null && g.meta.get(adj)?.cells) {
+        mergeIntoElement(g, adj, cells);
+        g.meta.delete(cells[0]);
+      }
+    }
     g.inv[item] = (g.inv[item] ?? 0) - 1;
     recomputeColumn(g, ax);
     for (let fx = ax; fx < ax + foot[0]; fx++) recomputeColumn(g, fx);
@@ -1203,6 +1341,7 @@ export function placeAt(g: Game, wx: number, wy: number, force?: ItemId): boolea
   g.tiles[i2] = placeId;
   g.hpArr[i2] = cellHp(placeId);
   g.inv[item] = (g.inv[item] ?? 0) - 1;
+  markDirty(g, x, ty);
   if (DEFS[placeId].device) {
     const m: DeviceMeta = {};
     if (placeId === T.LAMP_EM) m.on = true;
@@ -1273,7 +1412,7 @@ export function interact(g: Game) {
       rm.open = !rm.open;
       g.dirtySeal = true;
       g.structDirty = true;
-      g.tileVer++; // фаски соседних блоков перерисовываются
+      for (const c of (rm.cells ?? [root])) markDirty(g, c % g.W, Math.floor(c / g.W)); // перезапекание чанков с фасками соседей
       pushMsg(g, rm.open ? "Открыто." : "Закрыто.", "info");
     }
   } else if (n.kind === "generator" && rm) {
@@ -2511,6 +2650,7 @@ export function placeDev(g: Game, x: number, y: number, id: number): void {
     g.placed.add(c);
     g.meta.set(c, c === cells[0] ? { cells } : { root: cells[0] });
     if (id === T.AIR) { g.meta.delete(c); g.water[c] = 0; }
+    markDirty(g, c % g.W, Math.floor(c / g.W));
   }
   const rm = g.meta.get(cells[0]);
   if (rm) {

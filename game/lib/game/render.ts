@@ -280,10 +280,11 @@ export function sprite(id: number, x: number, y: number): HTMLCanvasElement {
 // ---------- кэш чанков местности ----------
 // Мир большой (2000×1000 клеток по 14 px): рисовать 60 тыс. спрайтов за кадр
 // невозможно. Местность (фон пещер + спрайты + фаски) печётся в чанки 32×32
-// клеток и блится целиком; чанк перестраивается только при изменении мира
-// (счётчик tileVer). Устройства/вода/трещины/свет — динамический слой.
+// клеток и блится целиком; чанк перезапекается только когда он «грязный»
+// (движок помечает dirtyChunks при изменении клеток) — правка одной клетки
+// не перерисовывает весь экран. Устройства/вода/трещины/свет — динамический слой.
 const CHUNK = 32;
-const chunkCache = new Map<string, { ver: number; canvas: HTMLCanvasElement }>();
+const chunkCache = new Map<string, HTMLCanvasElement>();
 const CHUNK_CAP = 130;
 
 function renderChunk(g: Game, cx: number, cy: number): HTMLCanvasElement {
@@ -318,24 +319,25 @@ function renderChunk(g: Game, cx: number, cy: number): HTMLCanvasElement {
 function blitChunks(ctx: CanvasRenderingContext2D, g: Game, x0: number, y0: number, x1: number, y1: number) {
   const cx0 = Math.max(0, Math.floor(x0 / CHUNK)), cy0 = Math.max(0, Math.floor(y0 / CHUNK));
   const cx1 = Math.floor(x1 / CHUNK), cy1 = Math.floor(y1 / CHUNK);
-  const ver = g.tileVer;
   for (let cy = cy0; cy <= cy1; cy++)
     for (let cx = cx0; cx <= cx1; cx++) {
       const key = cx + "," + cy;
-      let entry = chunkCache.get(key);
-      if (!entry || entry.ver !== ver) {
-        entry = { ver, canvas: renderChunk(g, cx, cy) };
+      const cid = cy * 64 + cx; // нумерация из markDirty в engine.ts
+      let canvas = chunkCache.get(key);
+      if (!canvas || g.dirtyChunks.has(cid)) {
+        canvas = renderChunk(g, cx, cy);
         chunkCache.delete(key);
-        chunkCache.set(key, entry);
+        chunkCache.set(key, canvas);
+        g.dirtyChunks.delete(cid);
         while (chunkCache.size > CHUNK_CAP) {
           const oldest = chunkCache.keys().next().value as string;
           chunkCache.delete(oldest);
         }
       } else {
         chunkCache.delete(key);
-        chunkCache.set(key, entry); // освежаем LRU
+        chunkCache.set(key, canvas); // освежаем LRU
       }
-      ctx.drawImage(entry.canvas, cx * CHUNK * TILE, cy * CHUNK * TILE);
+      ctx.drawImage(canvas, cx * CHUNK * TILE, cy * CHUNK * TILE);
     }
 }
 
@@ -713,8 +715,10 @@ function drawDevice(ctx: CanvasRenderingContext2D, g: Game, id: number, x: numbe
 }
 
 // ---------- кабели ----------
-function drawWires(ctx: CanvasRenderingContext2D, g: Game, x0: number, y0: number, x1: number, y1: number, time: number) {
-  ctx.lineWidth = 2;
+// Сегменты собираются в батчи и рисуются двумя ходами: широкий полупрозрачный
+// «ореол» вместо дорогого shadowBlur (который на мобильных съедает кадры)
+function drawWires(ctx: CanvasRenderingContext2D, g: Game, x0: number, y0: number, x1: number, y1: number) {
+  const segsOn: number[] = [], segsOff: number[] = [], dotsOn: number[] = [], dotsOff: number[] = [];
   for (let y = y0; y <= y1; y++)
     for (let x = x0; x <= x1; x++) {
       const i = y * g.W + x;
@@ -728,24 +732,40 @@ function drawWires(ctx: CanvasRenderingContext2D, g: Game, x0: number, y0: numbe
         if (POWER_TILES.has(g.tiles[ni]) || POWER_TILES.has(mountDevOf(g.mount[ni])) || mountHasWireOf(g.mount[ni])) conns.push([nx * TILE + TILE / 2, ny * TILE + TILE / 2]);
       };
       check(x - 1, y); check(x + 1, y); check(x, y - 1); check(x, y + 1);
-      ctx.strokeStyle = powered ? "#ffd54a" : "#5f6672";
-      ctx.shadowColor = powered ? "#ffd54a" : "transparent";
-      ctx.shadowBlur = powered ? 4 + Math.sin(time / 200 + i) * 2 : 0;
-      if (conns.length === 0) {
-        ctx.fillStyle = ctx.strokeStyle;
-        ctx.beginPath(); ctx.arc(cx, cy, 2, 0, Math.PI * 2); ctx.fill();
-      }
-      for (const [tx, ty] of conns) {
-        ctx.beginPath(); ctx.moveTo(cx, cy); ctx.lineTo(tx, ty); ctx.stroke();
-      }
-      ctx.shadowBlur = 0;
+      if (conns.length === 0) (powered ? dotsOn : dotsOff).push(cx, cy);
+      const S = powered ? segsOn : segsOff;
+      for (const [tx, ty] of conns) S.push(cx, cy, tx, ty);
     }
+  const strokeBatch = (arr: number[], width: number, color: string) => {
+    if (!arr.length) return;
+    ctx.lineWidth = width;
+    ctx.strokeStyle = color;
+    ctx.beginPath();
+    for (let k = 0; k < arr.length; k += 4) {
+      ctx.moveTo(arr[k], arr[k + 1]);
+      ctx.lineTo(arr[k + 2], arr[k + 3]);
+    }
+    ctx.stroke();
+  };
+  strokeBatch(segsOn, 5.5, "rgba(255,213,74,0.22)"); // ореол под напряжением
+  strokeBatch(segsOff, 2, "#5f6672");
+  strokeBatch(segsOn, 2, "#ffd54a");
+  const dotBatch = (arr: number[], color: string) => {
+    if (!arr.length) return;
+    ctx.fillStyle = color;
+    for (let k = 0; k < arr.length; k += 2) {
+      ctx.beginPath();
+      ctx.arc(arr[k], arr[k + 1], 2, 0, Math.PI * 2);
+      ctx.fill();
+    }
+  };
+  dotBatch(dotsOn, "#ffd54a");
+  dotBatch(dotsOff, "#5f6672");
 }
 
 // ---------- воздуховоды ----------
 function drawPipes(ctx: CanvasRenderingContext2D, g: Game, x0: number, y0: number, x1: number, y1: number) {
-  ctx.lineWidth = 3.5;
-  ctx.lineCap = "round";
+  const segs: number[] = [], flanges: number[] = [], intakes: number[] = [];
   for (let y = y0; y <= y1; y++)
     for (let x = x0; x <= x1; x++) {
       const i = y * g.W + x;
@@ -758,29 +778,43 @@ function drawPipes(ctx: CanvasRenderingContext2D, g: Game, x0: number, y0: numbe
         if (mountHasPipeOf(g.mount[ni]) || g.tiles[ni] === T.FILTER) conns.push([nx * TILE + TILE / 2, ny * TILE + TILE / 2]);
       };
       check(x - 1, y); check(x + 1, y); check(x, y - 1); check(x, y + 1);
-      ctx.strokeStyle = "#9fb6c9";
-      ctx.shadowColor = "rgba(120,170,210,0.5)";
-      ctx.shadowBlur = 3;
-      if (conns.length === 0) {
-        // открытый конец — воздухозаборник: рисуем раструб
-        ctx.fillStyle = "#7fa4bd";
-        ctx.beginPath(); ctx.arc(cx, cy, 3.4, 0, Math.PI * 2); ctx.fill();
-        ctx.fillStyle = "#39566b";
-        ctx.beginPath(); ctx.arc(cx, cy, 1.8, 0, Math.PI * 2); ctx.fill();
-      }
-      for (const [tx, ty] of conns) {
-        ctx.beginPath(); ctx.moveTo(cx, cy); ctx.lineTo(tx, ty); ctx.stroke();
-      }
-      // стык-фланец
-      ctx.fillStyle = "#b9ccd9";
-      ctx.beginPath(); ctx.arc(cx, cy, 2.4, 0, Math.PI * 2); ctx.fill();
-      ctx.shadowBlur = 0;
+      if (conns.length === 0) intakes.push(cx, cy); // открытый конец — воздухозаборник
+      for (const [tx, ty] of conns) segs.push(cx, cy, tx, ty);
+      flanges.push(cx, cy); // стык-фланец
     }
+  // ореол одним ходом вместо shadowBlur
+  if (segs.length) {
+    ctx.beginPath();
+    for (let k = 0; k < segs.length; k += 4) {
+      ctx.moveTo(segs[k], segs[k + 1]);
+      ctx.lineTo(segs[k + 2], segs[k + 3]);
+    }
+    ctx.lineWidth = 6.5;
+    ctx.strokeStyle = "rgba(120,170,210,0.24)";
+    ctx.stroke();
+    ctx.lineWidth = 3.5;
+    ctx.strokeStyle = "#9fb6c9";
+    ctx.stroke();
+  }
+  ctx.fillStyle = "#b9ccd9";
+  for (let k = 0; k < flanges.length; k += 2) {
+    ctx.beginPath();
+    ctx.arc(flanges[k], flanges[k + 1], 2.4, 0, Math.PI * 2);
+    ctx.fill();
+  }
+  // раструбы воздухозаборников
+  for (let k = 0; k < intakes.length; k += 2) {
+    ctx.fillStyle = "#7fa4bd";
+    ctx.beginPath(); ctx.arc(intakes[k], intakes[k + 1], 3.4, 0, Math.PI * 2); ctx.fill();
+    ctx.fillStyle = "#39566b";
+    ctx.beginPath(); ctx.arc(intakes[k], intakes[k + 1], 1.8, 0, Math.PI * 2); ctx.fill();
+  }
 }
 
 // ---------- фаски вместо теней ----------
 // Вместо отбрасываемых теней — «высеченные» грани блока: светлый кант сверху
 // (небо), тёмная линия контакта снизу и лёгкая боковая затяжка. Объём без теней.
+// Для постройки игрока фасок НЕТ: кладка чистая, видны только текстуры.
 function openAt(g: Game, x: number, y: number): boolean {
   if (y < 0) return true; // над миром — открытое небо
   if (x < 0 || x >= g.W || y >= g.H) return false;
@@ -795,6 +829,7 @@ function openAt(g: Game, x: number, y: number): boolean {
 function drawEdges(ctx: CanvasRenderingContext2D, g: Game, id: number, x: number, y: number) {
   const de = DEFS[id];
   if (!de.solid || de.transparent) return; // фаски только на плотных непрозрачных блоках
+  if (g.placed.has(y * g.W + x)) return; // постройка игрока — без затенения внутри блоков
   const px = x * TILE, py = y * TILE;
   const t = Math.max(1.5, TILE * 0.15); // толщина грани
   if (openAt(g, x, y - 1)) { // верхняя светлая грань
@@ -1009,7 +1044,7 @@ export function draw(ctx: CanvasRenderingContext2D, g: Game, time: number) {
       }
     }
 
-  drawWires(ctx, g, x0, y0, x1, y1, time);
+  drawWires(ctx, g, x0, y0, x1, y1);
   drawPipes(ctx, g, x0, y0, x1, y1);
 
   // крепёж (кабель по стенам, лампы, аптечки, радио) — рисуется поверх блоков
@@ -1173,6 +1208,18 @@ export function draw(ctx: CanvasRenderingContext2D, g: Game, time: number) {
       }
     return false;
   };
+  // есть ли в световом блоке плотная клетка ПОСТРОЙКИ игрока — она не должна
+  // тонуть в темноте (текстуры кладки остаются читаемыми при окружающем свете)
+  const placedSolidB = (bx: number, by: number) => {
+    for (let dy = 0; dy < LS; dy++)
+      for (let dx = 0; dx < LS; dx++) {
+        const wx = bx * LS + dx + x0, wy = by * LS + dy + y0;
+        if (wx < 0 || wy < 0 || wx >= g.W || wy >= g.H) continue;
+        const i = wy * g.W + wx;
+        if (g.placed.has(i) && DEFS[g.tiles[i]].solid) return true;
+      }
+    return false;
+  };
 
   // источники: небо (рассеянный свет неба над поверхностью)
   for (let x = x0; x <= x1; x++) {
@@ -1240,6 +1287,9 @@ export function draw(ctx: CanvasRenderingContext2D, g: Game, time: number) {
           m = Math.max(m, light[ny * lw + nx] * 0.9);
         }
         v = Math.max(v, m);
+        // постройка игрока: минимум — окружающий свет, чтобы кладка не была
+        // чёрной изнутри толщи (свет неба/ламп в кладку не проникает)
+        if (placedSolidB(lx, ly)) v = Math.max(v, amb);
       }
       const alpha = clamp((1 - v) * 255 * 0.97, 0, 247);
       const o = k * 4;

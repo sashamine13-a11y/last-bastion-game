@@ -119,7 +119,9 @@ DEFS[T.STEEL] = t("Стальной лист", { hp: 240, dig: 4.6, shield: 2.2,
 DEFS[T.LEAD] = t("Свинцовая защита", { hp: 160, dig: 4.2, shield: 4.0, item: "lead", mass: 11340, cap: 100000, span: 1 });
 DEFS[T.GLASS] = t("Бронестекло", { hp: 40, dig: 1.2, transparent: true, shield: 0.1, item: "glass", mass: 2500, cap: 800, span: 1 });
 DEFS[T.STONEBLOCK] = t("Каменная кладка", { hp: 80, dig: 2.6, shield: 1.2, item: "stoneblock", mass: 2300, cap: 70000, span: 3 });
-DEFS[T.LADDER] = t("Лестница", { hp: 12, dig: 0.5, solid: false, transparent: true, airtight: false, climb: true, item: "ladder", mass: 15, cap: 0, span: 0 });
+// лестницы — реальный пролет 40 см шириной, 1 м высотой; ставятся свободно,
+// растягиваются по вертикали и сливаются в один элемент
+DEFS[T.LADDER] = t("Лестница", { hp: 12, dig: 0.5, solid: false, transparent: true, airtight: false, climb: true, item: "ladder", mass: 15, cap: 0, span: 0, foot: [4, 10] });
 DEFS[T.WIRE] = t("Электрокабель", { hp: 8, dig: 0.3, solid: false, transparent: true, airtight: false, item: "wire", mass: 4, cap: 0, span: 0 });
 // двери/люк — НЕ несущие элементы (рама воспринимает нагрузку сама); габарит — реальный размер
 DEFS[T.DOOR] = t("Дверь деревянная", { hp: 55, dig: 1.2, shield: 0.3, item: "door", device: "door", mass: 45, cap: 0, span: 0, foot: [9, 20] });
@@ -139,15 +141,17 @@ DEFS[T.CAMPFIRE] = t("Костёр", { hp: 10, dig: 0.4, solid: false, transpare
 DEFS[T.STOVE] = t("Дровяная печь", { hp: 90, dig: 1.8, solid: false, transparent: true, airtight: false, item: "stove", device: "stove", mass: 250, cap: 0, span: 0, foot: [5, 7] });
 DEFS[T.PIPE] = t("Воздуховод", { hp: 10, dig: 0.25, solid: false, transparent: true, airtight: false, item: "pipe", mass: 6, cap: 0, span: 0 });
 // ---------- новые материалы и устройства (значения mass/cap/span/hp/shield — сразу на клетку 10 см) ----------
-DEFS[T.PROP_WOOD] = t("Подпорка деревянная", { hp: 40, dig: 0.6, solid: false, transparent: true, airtight: false, item: "propwood", mass: 6, cap: 2600, span: 0, unit: "cell", desc: "Стояк 10×10 см: несёт перекрытие, а пройти сквозь неё можно свободно." });
-DEFS[T.PROP_STEEL] = t("Телескопическая стойка", { hp: 90, dig: 1.6, solid: false, transparent: true, airtight: false, item: "propsteel", mass: 14, cap: 9000, span: 0, unit: "cell", desc: "Раздвижная домкратная стойка под потолок. Проходимая, держит до 9 т." });
+// подпорки — реальные сечения: дерево 20×100 см, стальная стойка 10×100 см;
+// проходимые, работают на сжатие, при наращивании длины сливаются в один элемент
+DEFS[T.PROP_WOOD] = t("Подпорка деревянная", { hp: 40, dig: 0.6, solid: false, transparent: true, airtight: false, item: "propwood", mass: 6, cap: 2600, span: 0, unit: "cell", foot: [2, 10], desc: "Стояк 20×100 см: несёт перекрытие (~2,6 т), а пройти сквозь неё можно свободно. Растягивается по длине — подпорки сливаются в одну стойку." });
+DEFS[T.PROP_STEEL] = t("Телескопическая стойка", { hp: 90, dig: 1.6, solid: false, transparent: true, airtight: false, item: "propsteel", mass: 14, cap: 9000, span: 0, unit: "cell", foot: [1, 10], desc: "Раздвижная домкратная стойка 10×100 см под потолок. Проходимая, держит до 9 т; растягивается, сливаются в одну." });
 DEFS[T.SANDBAG] = t("Мешки с песком", { hp: 22, dig: 0.5, item: "sandbag", mass: 15, cap: 35, span: 0, unit: "cell", shield: 0.12, desc: "Насыпная защита: против пуль и осколков, но несущая способность низкая." });
 DEFS[T.SAND] = t("Песок (засыпка)", { hp: 16, dig: 0.7, item: "sand", mass: 1600, cap: 3500, span: 0, desc: "Свободная засыпка, копается лопатой. Слабая, но дешёвая." });
 DEFS[T.PROFLIST] = t("Профлист", { hp: 30, dig: 0.9, item: "proflist", mass: 3, cap: 500, span: 80, unit: "cell", shield: 0.2, desc: "Стальной гофролист: лёгкая кровля и обшивка с большим пролётом." });
 DEFS[T.INSUL] = t("Минеральная вата", { hp: 6, dig: 0.3, item: "insul", mass: 1, cap: 40, span: 30, unit: "cell", desc: "Утеплитель: держит тепло внутри убежища, не герметичен." });
 DEFS[T.MESH] = t("Сетка-рабица", { hp: 18, dig: 0.4, item: "mesh", mass: 4, cap: 300, span: 40, unit: "cell", transparent: true, airtight: false, desc: "Ограждение: не пропускает никого, но свет и вид проходят." });
 DEFS[T.BARBED] = t("Колючая проволока", { hp: 14, dig: 0.25, solid: false, transparent: true, airtight: false, item: "barbed", mass: 2, cap: 0, span: 0, unit: "cell", hurt: 3, desc: "Ранит всех, кто лезет сквозь. Ставьте на пути врагов." });
-DEFS[T.LADDER_STEEL] = t("Стальная лестница", { hp: 50, dig: 1.5, solid: false, transparent: true, airtight: false, climb: true, item: "laddersteel", mass: 3, cap: 0, span: 0, unit: "cell" });
+DEFS[T.LADDER_STEEL] = t("Стальная лестница", { hp: 50, dig: 1.5, solid: false, transparent: true, airtight: false, climb: true, item: "laddersteel", mass: 3, cap: 0, span: 0, unit: "cell", foot: [4, 10] });
 DEFS[T.SHEET] = t("Гидроизоляция", { hp: 10, dig: 0.3, item: "sheet", mass: 1, cap: 80, span: 20, unit: "cell", shield: 0.01, desc: "Рулонная мембрана: тонкий герметичный слой от воды и сырости." });
 DEFS[T.CAMERA] = t("Камера наблюдения", { hp: 10, dig: 0.3, solid: false, transparent: true, airtight: false, item: "camera", device: "camera", mass: 2, cap: 0, span: 0, unit: "cell" });
 DEFS[T.LAMP_EM] = t("Аварийный светильник", { hp: 12, dig: 0.3, solid: false, transparent: true, airtight: false, item: "lampem", device: "lampem", mass: 3, cap: 0, span: 0, unit: "cell" });
@@ -211,10 +215,10 @@ export const ITEMS: Record<ItemId, ItemDef> = {
   sheet: { id: "sheet", name: "Гидроизоляция", price: 65, place: T.SHEET, cat: "mat", desc: "Мембранный слой 10 см: герметичность дёшево, прочность минимальная." },
   mesh: { id: "mesh", name: "Сетка-рабица", price: 48, place: T.MESH, cat: "mat", desc: "Ограждение: не пускает никого, свет и вид проходят. Не герметично." },
   barbed: { id: "barbed", name: "Колючая проволока", price: 36, place: T.BARBED, cat: "mat", desc: "Ранит всех, кто лезет сквозь клетку. Проходима, но опасна." },
-  ladder: { id: "ladder", name: "Лестница (1 м)", price: 150, place: T.LADDER, cat: "mat", per: 10, vol: 0.02, desc: "Чтобы выбраться из котлована и спускаться в бункер." },
-  laddersteel: { id: "laddersteel", name: "Стальная лестница (1 м)", price: 550, place: T.LADDER_STEEL, cat: "mat", per: 10, desc: "Крепкая стремянка: не ломается под ударами и огнём." },
-  propwood: { id: "propwood", name: "Подпорка деревянная", price: 1400, place: T.PROP_WOOD, cat: "mat", desc: "Стояк под перекрытие. Держит ~2,6 т, а пройти сквозь можно свободно." },
-  propsteel: { id: "propsteel", name: "Телескопическая стойка", price: 8900, place: T.PROP_STEEL, cat: "mat", desc: "Домкратная стойка под потолок: до 9 т. Проходимая опора." },
+  ladder: { id: "ladder", name: "Лестница (1 м)", price: 600, place: T.LADDER, cat: "mat", per: 40, vol: 0.05, desc: "Пролет 40×100 см: чтобы выбраться из котлована и спускаться в бункер. Ставится свободно, растягивается на любую высоту — пролёты сливаются в одну лестницу." },
+  laddersteel: { id: "laddersteel", name: "Стальная лестница (1 м)", price: 2200, place: T.LADDER_STEEL, cat: "mat", per: 40, desc: "Пролет 40×100 см: не ломается под ударами и огнём. Растягивается, пролёты сливаются в одну." },
+  propwood: { id: "propwood", name: "Подпорка деревянная (1 м)", price: 28000, place: T.PROP_WOOD, cat: "mat", per: 20, desc: "Стояк 20×100 см под перекрытие: держит ~2,6 т, а пройти сквозь можно свободно. Растягивается по длине — подпорки сливаются в одну стойку." },
+  propsteel: { id: "propsteel", name: "Телескопическая стойка (1 м)", price: 89000, place: T.PROP_STEEL, cat: "mat", per: 10, desc: "Домкратная стойка 10×100 см под потолок: до 9 т. Проходимая опора; растягивается, сливаются в одну." },
   wire: { id: "wire", name: "Кабель (1 м)", price: 0, place: T.WIRE, cat: "power", vol: 0.0003, mount: true, desc: "Прокладывается выбранным кабелеукладчиком с оплатой за метры. Демонтаж возвращает деньги." },
   pipe: { id: "pipe", name: "Воздуховод (1 м)", price: 0, place: T.PIPE, cat: "power", vol: 0.006, mount: true, desc: "Прокладывается выбранным трубоукладчиком с оплатой за метры. Проходит сквозь стены." },
   // инструменты прокладки сетей
