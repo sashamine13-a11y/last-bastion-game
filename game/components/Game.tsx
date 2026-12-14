@@ -2,8 +2,8 @@
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import {
-  buy, canPlaceAt, canSleep, cancelRoute, clamp, confirmRoute, createGame, frameUpdate, interact, placeAt, placeDev,
-  priceOf, shootOnce, startDig, startRoute, stockTotals,
+  buy, canPlaceAt, canSleep, cancelRoute, clamp, confirmRoute, createGame, frameUpdate, interact, itemPer, placeAt, placeDev, placeRect,
+  priceOf, rectItemOk, shootOnce, startDig, startRoute, stockTotals,
 } from "@/lib/game/engine";
 import { T, TILE } from "@/lib/game/data";
 import type { BuildMode, Game } from "@/lib/game/engine";
@@ -89,10 +89,14 @@ const isTouchDevice = () =>
     (typeof matchMedia === "function" && matchMedia("(pointer: coarse)").matches));
 
 const HOT_ORDER: ItemId[] = [
-  "pickaxe", "axe", "jackhammer", "shotgun", "cabletool", "pipetool",
-  "dirt", "stone", "planks", "brick", "concrete", "steel", "lead", "glass",
-  "ladder", "lamp", "heater", "door", "steeldoor", "hatch",
-  "filter", "generator", "solar", "watertank", "foodcrate", "bed", "radio", "campfire", "stove",
+  "pickaxe", "axe", "drill", "jackhammer", "shotgun", "cabletool", "pipetool",
+  "dirt", "stone", "sand", "sandbag", "planks", "brick", "concrete", "steel", "lead", "glass",
+  "proflist", "sheet", "insul", "mesh", "barbed",
+  "ladder", "laddersteel", "propwood", "propsteel",
+  "lamp", "lampem", "floodlight", "camera", "heater", "heater2", "door", "steeldoor", "hatch",
+  "filter", "generator", "solar", "solar2", "windgen", "well", "airtank",
+  "watertank", "foodcrate", "storefood", "bed", "radio", "campfire", "stove",
+  "medkit", "fuel", "gasmask", "helmet", "iodine",
 ];
 
 const SHOP_TABS = ["tool", "weapon", "mat", "door", "power", "life"] as const;
@@ -133,7 +137,7 @@ export default function Game() {
 
   const setModeSafe = useCallback((m: BuildMode) => {
     const g = gameRef.current;
-    if (g) cancelRoute(g, true);
+    if (g) { cancelRoute(g, true); g.rect = null; }
     setMode(m);
   }, []);
 
@@ -165,6 +169,7 @@ export default function Game() {
 
   const selectItem = (g: Game, id: string) => {
     g.sel = id;
+    g.rect = null;
     if (id === "pipetool" || id === "cabletool") {
       const nextMode = id === "pipetool" ? "pipe" : "wire";
       if (modeRef.current !== nextMode) setModeSafe(nextMode);
@@ -268,7 +273,7 @@ export default function Game() {
       const gg = gameRef.current;
       if (!gg) return;
       e.preventDefault();
-      gg.cam.z = clamp(gg.cam.z * (e.deltaY < 0 ? 1.12 : 0.9), 0.55, 2.6);
+      gg.cam.z = clamp(gg.cam.z * (e.deltaY < 0 ? 1.12 : 0.9), 0.16, 2.6);
     };
     canvas.addEventListener("wheel", wheelH, { passive: false });
 
@@ -295,6 +300,7 @@ export default function Game() {
         const a = e.touches[0], b = e.touches[1];
         pinch = { d0: Math.hypot(a.clientX - b.clientX, a.clientY - b.clientY), z0: gg.cam.z };
         gg.input.mouseDown = false;
+        gg.rect = null; // щипок отменяет растягивание
         return;
       }
       const t = e.changedTouches[0];
@@ -313,6 +319,10 @@ export default function Game() {
         gg.input.mouseDown = false;
       } else {
         gg.input.mouseDown = false; // прицел уже обновлён в touchToWorld
+        if (rectItemOk(gg.sel) && gg.mode === "build") {
+          const x = Math.floor(gg.input.wx ?? 0), y = Math.floor(gg.input.wy ?? 0);
+          gg.rect = { x0: x, y0: y, x1: x, y1: y }; // начинаем растягивать прямоугольник
+        }
       }
       bump();
     };
@@ -323,7 +333,7 @@ export default function Game() {
       if (pinch && e.touches.length >= 2) {
         const a = e.touches[0], b = e.touches[1];
         const d = Math.hypot(a.clientX - b.clientX, a.clientY - b.clientY);
-        if (pinch.d0 > 4) gg.cam.z = clamp(pinch.z0 * (d / pinch.d0), 0.55, 2.6);
+        if (pinch.d0 > 4) gg.cam.z = clamp(pinch.z0 * (d / pinch.d0), 0.16, 2.6);
         return;
       }
       const t = e.touches[0];
@@ -337,6 +347,12 @@ export default function Game() {
         touchToWorld(t); // ведёт палец — предпросмотр маршрута следует за ним
         return;
       }
+      if (m === "build" && gg.rect) {
+        touchToWorld(t);
+        gg.rect.x1 = Math.floor(gg.input.wx ?? 0);
+        gg.rect.y1 = Math.floor(gg.input.wy ?? 0);
+        return;
+      }
       if (m === "build") touchToWorld(t); // палец ведёт прицел (курсор/предпросмотр блока)
     };
     const onTouchEnd = (e: TouchEvent) => {
@@ -345,12 +361,17 @@ export default function Game() {
       if (e.touches.length < 2) pinch = null;
       if (e.touches.length === 0) {
         gg.input.mouseDown = false;
+        const rect = gg.rect;
+        gg.rect = null;
         const t = e.changedTouches[0];
-        if (t) {
-          touchToWorld(t);
-          const m = modeRef.current;
-          const dtMs = performance.now() - touchT0;
-          if (dtMs < 350) {
+        if (t) touchToWorld(t);
+        if (rect) {
+          const w = Math.abs(rect.x1 - rect.x0) + 1, h = Math.abs(rect.y1 - rect.y0) + 1;
+          if (w * h > 1 && rectItemOk(gg.sel)) {
+            placeRect(gg, gg.sel as ItemId, rect.x0, rect.y0, rect.x1, rect.y1);
+            playSound("build");
+          } else {
+            const m = gg.mode;
             if (gg.sel === "shotgun" && m === "build") shootOnce(gg);
             else if (m === "build" && gg.sel !== "hand" && ITEMS[gg.sel as ItemId]?.place) {
               placeAt(gg, gg.input.wx ?? 0, gg.input.wy ?? 0);
@@ -430,6 +451,7 @@ export default function Game() {
           else if (shopOpen) setShopOpen(false);
           else if (helpOpen) setHelpOpen(false);
           else if (g.route) cancelRoute(g);
+          else if (g.rect) g.rect = null;
           else setPaused((v) => !v);
           break;
         default:
@@ -466,6 +488,13 @@ export default function Game() {
     const r = canvas.getBoundingClientRect();
     g.input.mx = e.clientX - r.left;
     g.input.my = e.clientY - r.top;
+    // тянем прямоугольник за курсором
+    if (g.rect) {
+      const wx = g.cam.x + (g.input.mx - r.width / 2) / (TILE * g.cam.z);
+      const wy = g.cam.y + (g.input.my - r.height / 2) / (TILE * g.cam.z);
+      g.rect.x1 = Math.floor(wx);
+      g.rect.y1 = Math.floor(wy);
+    }
   };
 
   const onCanvasDown = (e: React.MouseEvent) => {
@@ -487,13 +516,36 @@ export default function Game() {
       else startRoute(g, g.input.wx ?? 0, g.input.wy ?? 0);
     } else if (g.mode === "build") {
       if (g.sel === "shotgun") shootOnce(g);
-      else if (g.sel !== "hand" && ITEMS[g.sel as ItemId]?.place) { placeAt(g, g.input.wx ?? 0, g.input.wy ?? 0); playSound("build"); }
+      else if (rectItemOk(g.sel)) {
+        // начинаем растягивать прямоугольник (одиночный клик — клетка)
+        const x = Math.floor(g.input.wx ?? 0), y = Math.floor(g.input.wy ?? 0);
+        g.rect = { x0: x, y0: y, x1: x, y1: y };
+      } else if (g.sel !== "hand" && ITEMS[g.sel as ItemId]?.place) {
+        placeAt(g, g.input.wx ?? 0, g.input.wy ?? 0);
+        playSound("build");
+      }
     } else if (g.mode === "dig") playSound("dig");
     bump();
   };
   const onCanvasUp = () => {
     const g = gameRef.current;
-    if (g) g.input.mouseDown = false;
+    if (!g) return;
+    g.input.mouseDown = false;
+    const rect = g.rect;
+    g.rect = null;
+    if (rect && g.mode === "build") {
+      const w = Math.abs(rect.x1 - rect.x0) + 1, h = Math.abs(rect.y1 - rect.y0) + 1;
+      if (w * h > 1 && rectItemOk(g.sel)) {
+        placeRect(g, g.sel as ItemId, rect.x0, rect.y0, rect.x1, rect.y1);
+        playSound("build");
+        bump();
+      } else if (w * h === 1 && g.sel !== "hand" && ITEMS[g.sel as ItemId]?.place) {
+        // одиночный клик — ставим блок с проверкой опоры как раньше
+        placeAt(g, g.input.wx ?? 0, g.input.wy ?? 0);
+        playSound("build");
+        bump();
+      }
+    }
   };
 
   const buyItem = (g: Game, id: ItemId, qty: number) => {
@@ -577,7 +629,7 @@ export default function Game() {
   const p = g.player;
   const d = g.disaster;
   const stocks = stockTotals(g);
-  const depth = Math.round(g.surf[clamp(Math.floor(p.x), 0, g.W - 1)] - (p.y - 0.9));
+  const depth = Math.round((g.surf[clamp(Math.floor(p.x), 0, g.W - 1)] - (p.y - 9)) / 10);
   const hours = Math.floor(g.tod * 24);
   const mins = Math.floor((g.tod * 24 - hours) * 60);
   const clock = `${String(hours).padStart(2, "0")}:${String(mins).padStart(2, "0")}`;
@@ -711,7 +763,7 @@ export default function Game() {
             <button
               className="tbtn"
               aria-label="влево"
-              onPointerDown={(e) => { e.preventDefault(); (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId); g.input.l = true; }}
+              onPointerDown={(e) => { e.preventDefault(); g.input.l = true; try { (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId); } catch { /* синтетика/отрыв */ } }}
               onPointerUp={() => { g.input.l = false; }}
               onPointerCancel={() => { g.input.l = false; }}
               onLostPointerCapture={() => { g.input.l = false; }}
@@ -719,7 +771,7 @@ export default function Game() {
             <button
               className="tbtn"
               aria-label="вниз"
-              onPointerDown={(e) => { e.preventDefault(); (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId); g.input.d = true; }}
+              onPointerDown={(e) => { e.preventDefault(); g.input.d = true; try { (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId); } catch { /* синтетика/отрыв */ } }}
               onPointerUp={() => { g.input.d = false; }}
               onPointerCancel={() => { g.input.d = false; }}
               onLostPointerCapture={() => { g.input.d = false; }}
@@ -727,7 +779,7 @@ export default function Game() {
             <button
               className="tbtn"
               aria-label="вправо"
-              onPointerDown={(e) => { e.preventDefault(); (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId); g.input.r = true; }}
+              onPointerDown={(e) => { e.preventDefault(); g.input.r = true; try { (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId); } catch { /* синтетика/отрыв */ } }}
               onPointerUp={() => { g.input.r = false; }}
               onPointerCancel={() => { g.input.r = false; }}
               onLostPointerCapture={() => { g.input.r = false; }}
@@ -736,7 +788,7 @@ export default function Game() {
           <div className="touch-btns">
             <button className="tbtn" onClick={() => { interact(g); playSound("click"); bump(); }}>E</button>
             <button className="tbtn" onClick={() => setShopOpen((v) => !v)}>B</button>
-            <button className="tbtn tbtn-jump" onPointerDown={(e) => { e.preventDefault(); (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId); g.input.u = true; }} onPointerUp={() => { g.input.u = false; }} onPointerCancel={() => { g.input.u = false; }} onLostPointerCapture={() => { g.input.u = false; }}>↑</button>
+            <button className="tbtn tbtn-jump" onPointerDown={(e) => { e.preventDefault(); g.input.u = true; try { (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId); } catch { /* синтетика/отрыв */ } }} onPointerUp={() => { g.input.u = false; }} onPointerCancel={() => { g.input.u = false; }} onLostPointerCapture={() => { g.input.u = false; }}>↑</button>
             <div className="mode-grid">
               {MODES.map((m) => (
                 <button
@@ -779,10 +831,18 @@ export default function Game() {
                       <div className="shop-item-desc">{ITEMS[id].desc.replace(/\.$/, "")}{specLine(id) ? ` · ${specLine(id)}` : ""}</div>
                     </div>
                     <div className="shop-item-buy">
-                      <div className="shop-item-price">{fmtMoney(price)} ₽</div>
+                      <div className="shop-item-price">{fmtMoney(price)} ₽{itemPer(id) > 1 ? <span className="shop-unit"> / {itemPer(id) === 1000 ? "м³" : itemPer(id) === 10 ? "1 м" : "шт"}</span> : ""}</div>
                       <div className="shop-item-btns">
-                        <button className="btn btn-tiny" disabled={!afford} onClick={() => buyItem(g, id, 1)}>×1</button>
-                        <button className="btn btn-tiny" disabled={!afford || g.money < price * 10} onClick={() => buyItem(g, id, 10)}>×10</button>
+                        {(() => {
+                          const per = itemPer(id);
+                          const opts = per >= 100 ? [100, 1000] : per >= 10 ? [10, 100] : [1, 10];
+                          return opts.map((n) => {
+                            const can = g.money >= Math.ceil(priceOf(g, id) * n / per);
+                            return (
+                              <button key={n} className="btn btn-tiny" disabled={!can} onClick={() => buyItem(g, id, n)}>×{n}</button>
+                            );
+                          });
+                        })()}
                       </div>
                     </div>
                   </div>
@@ -903,12 +963,17 @@ function hotbarItems(g: Game): string[] {
 }
 
 const SLOT_LABELS: Record<string, string> = {
-  hand: "Рука", pickaxe: "Кирка", axe: "Топор", jackhammer: "Отбойник", shotgun: "Дробовик",
-  dirt: "Земля", stone: "Камень", planks: "Доски", brick: "Кирпич", concrete: "Бетон",
-  steel: "Сталь", lead: "Свинец", glass: "Стекло", ladder: "Лестница", wire: "Кабель", pipe: "Воздуховод",
-  door: "Дверь", steeldoor: "Ст.дверь", hatch: "Люк", lamp: "Лампа", heater: "Обогрев",
-  filter: "Фильтр", generator: "Ген-р", solar: "Панель", watertank: "Цистерна",
-  foodcrate: "Провизия", bed: "Кровать", radio: "Радио", campfire: "Костёр", stove: "Печь",
+  hand: "Рука", pickaxe: "Кирка", axe: "Топор", jackhammer: "Отбойник", drill: "Дрель", shotgun: "Дробовик",
+  dirt: "Земля", stone: "Камень", sand: "Песок", sandbag: "Мешки", planks: "Доски", brick: "Кирпич", concrete: "Бетон",
+  steel: "Сталь", lead: "Свинец", glass: "Стекло", proflist: "Профлист", sheet: "Гидроизол", insul: "Минвата",
+  mesh: "Рабица", barbed: "Колючка",
+  ladder: "Лестница", laddersteel: "Ст.лестница", propwood: "Подпорка", propsteel: "Стойка", wire: "Кабель", pipe: "Воздуховод",
+  door: "Дверь", steeldoor: "Ст.дверь", hatch: "Люк", lamp: "Лампа", lampem: "Авр.свет", floodlight: "Прожектор",
+  camera: "Камера", heater: "Обогрев", heater2: "Теплопушка",
+  filter: "Фильтр", generator: "Ген-р", solar: "Панель", solar2: "Панель×4", windgen: "Ветряк", well: "Скважина",
+  airtank: "Баллон", watertank: "Цистерна",
+  foodcrate: "Провизия", storefood: "Стеллаж", bed: "Кровать", radio: "Радио", campfire: "Костёр", stove: "Печь",
+  medkit: "Аптечка", fuel: "Топливо", gasmask: "Противогаз", helmet: "Каска", iodine: "Йод",
 };
 
 function slotLabel(id: string): string {

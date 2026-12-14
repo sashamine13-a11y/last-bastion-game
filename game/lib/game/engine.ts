@@ -1,20 +1,60 @@
 // ============================================================
 // Движок: мир side-view, физика, строительство, симуляция бедствий
-// 1 тайл = 1 метр. Y растёт вниз.
+// 1 клетка = 10 см (M2T = 10 клеток в метре). Y растёт вниз.
 // ============================================================
 import {
-  DEFS, DISASTERS, FRANGIBLE, ITEMS, MONEY_SOURCES, PIPE_M_PRICE, PREP_DAYS, STRUCT_IDS, T, TILE, WORLD_H, WORLD_W,
+  DEFS, DISASTERS, FRAME_IDS, FRANGIBLE, ITEMS, M2T, MONEY_SOURCES, PIPE_M_PRICE, PREP_DAYS, PROP_IDS, STRUCT_IDS, T, TILE, WORLD_H, WORLD_W,
   WIRE_M_PRICE, fmtWeight,
 } from "./data";
-import type { DisasterDef, ItemId } from "./data";
+import type { DisasterDef, ItemId, TileDef } from "./data";
 
 export const DAY_LEN = 90; // секунд на игровые сутки (при скорости 1x)
-const GRAV = 34;
-const JUMP_V = 12.2;
-const REACH = 6.2;
+const GRAV = 340;
+const JUMP_V = 122;
+const REACH = 62; // 6.2 м
 export { REACH };
-const WALK_V = 4.6; // скорость ходьбы игрока
-const CLIMB_V = 3.2; // скорость по лестнице
+const WALK_V = 46; // скорость ходьбы игрока
+const CLIMB_V = 32; // скорость по лестнице
+
+// ---------- клеточные величины (10 см) ----------
+// масса клетки, кг (плотность × 0.001 м³)
+export const cellMass = (id: number): number => {
+  const d = DEFS[id];
+  const m = d?.mass ?? 0;
+  return d?.unit === "cell" ? m : m / 1000;
+};
+// несущая способность клетки, кг (сечение 10 см: ÷100 от блока 1 м³)
+export const cellCap = (d: TileDef): number => {
+  const c = d.cap ?? 0;
+  return d.unit === "cell" ? c : c / 100;
+};
+const spanCells = (id: number): number => {
+  const d = DEFS[id];
+  const s = d?.span ?? 0;
+  return d?.unit === "cell" ? s : s * M2T;
+};
+const cellHp = (id: number): number => {
+  const d = DEFS[id];
+  return d?.unit === "cell" ? d.hp : d.hp / 10;
+};
+const cellShield = (id: number): number => {
+  const d = DEFS[id];
+  return d?.unit === "cell" ? (d.shield ?? 0) : (d.shield ?? 0) / 10;
+};
+const isFrame = (id: number): boolean => FRAME_IDS.has(id);
+const isProp = (id: number): boolean => PROP_IDS.has(id);
+
+// быстрая таблица "несущая клетка" для структурного расчёта (без мета-lookup):
+// рама (двери/люк) не несёт, подпорки несут несмотря на проходимость
+const CARRY_FLAG = new Uint8Array(64);
+function buildCarryTable() {
+  for (let id = 0; id < 64; id++) {
+    const d = DEFS[id];
+    if (!d) continue;
+    CARRY_FLAG[id] = !FRAME_IDS.has(id) && (d.solid || PROP_IDS.has(id)) ? 1 : 0;
+  }
+}
+buildCarryTable();
 
 // ---------- типы ----------
 export interface DeviceMeta {
@@ -26,6 +66,8 @@ export interface DeviceMeta {
   burn?: number; // накопитель расхода дров
   pair?: number; // индекс второй клетки двери
   top?: number;
+  root?: number; // корневая клетка многозачеркового устройства
+  cells?: number[]; // все клетки устройства (только в корне)
 }
 
 export interface Player {
@@ -103,8 +145,11 @@ export interface Game {
   dig: { idx: number; t: number; need: number; mount?: boolean; mountWire?: boolean; mountPipe?: boolean } | null;
   collapsing: boolean; // идёт обвал (защита от рекурсии)
   structDirty: boolean; // нужен глобальный пересчёт конструкции (опоры/нагрузка)
+  structT: number; // таймер отложенного пересчёта (мир большой — считаем не чаще раза в 0.25 с)
   loadArr: Float32Array; // глобальный расчёт: суммарный вес, который несёт клетка (кг)
   spanDist: Int16Array; // глобальный расчёт: расстояние до опоры (-1 — не держится)
+  rect: { x0: number; y0: number; x1: number; y1: number } | null; // растягиваемый прямоугольник стройки
+  tileVer: number; // версия мира для кэша чанков рендера
   cam: { x: number; y: number; z: number };
   shake: number;
   msgs: Msg[];
@@ -146,7 +191,7 @@ export function isSolid(g: Game, i: number): boolean {
 }
 export function doorOpen(g: Game, i: number): boolean {
   const m = g.meta.get(i);
-  if (m && m.pair !== undefined) return g.meta.get(m.pair)?.open ?? false;
+  if (m?.root !== undefined) return g.meta.get(m.root)?.open ?? false;
   return m?.open ?? false;
 }
 export function isAirtight(g: Game, i: number): boolean {
@@ -189,51 +234,51 @@ function genWorld(g: Game) {
       noise[x] += Math.sin((x + seed) * freq) * amp + Math.sin((x + seed) * freq * 2.7 + 1.3) * amp * 0.4;
     }
   };
-  oct(0.05, 3.2); oct(0.13, 1.6); oct(0.31, 0.7);
+  oct(0.005, 32); oct(0.013, 16); oct(0.031, 7);
   for (let x = 0; x < g.W; x++) {
-    const hy = Math.round(34 + noise[x]);
+    const hy = Math.round(340 + noise[x]);
     g.surf[x] = hy;
     for (let y = hy; y < g.H; y++) {
       const depth = y - hy;
       let id: number = T.STONE;
       if (depth === 0) id = T.GRASS;
-      else if (depth < 5 + (x % 3)) id = T.DIRT;
-      if (y >= g.H - 2) id = T.BEDROCK;
+      else if (depth < 50 + (x % 30)) id = T.DIRT;
+      if (y >= g.H - 20) id = T.BEDROCK;
       g.tiles[idxOf(x, y)] = id;
-      g.hpArr[idxOf(x, y)] = DEFS[id].hp;
+      g.hpArr[idxOf(x, y)] = cellHp(id);
     }
   }
   // пещеры
-  for (let n = 0; n < 26; n++) {
-    const cx = irnd(10, g.W - 11);
-    const cy = irnd(48, g.H - 8);
-    const r = rnd(1.6, 3.4);
+  for (let n = 0; n < 140; n++) {
+    const cx = irnd(100, g.W - 110);
+    const cy = irnd(480, g.H - 80);
+    const r = rnd(16, 34);
     for (let y = Math.floor(cy - r); y <= cy + r; y++)
       for (let x = Math.floor(cx - r * 1.5); x <= cx + r * 1.5; x++) {
-        if (x < 2 || y < 2 || x >= g.W - 2 || y >= g.H - 2) continue;
+        if (x < 20 || y < 20 || x >= g.W - 20 || y >= g.H - 20) continue;
         if (tileAt(g, x, y) === T.BEDROCK) continue;
         const dx = (x - cx) / (r * 1.5), dy = (y - cy) / r;
         if (dx * dx + dy * dy <= 1) g.tiles[idxOf(x, y)] = T.AIR;
       }
   }
   // деревья
-  for (let x = 6; x < g.W - 6; x++) {
+  for (let x = 60; x < g.W - 60; x++) {
     if (Math.random() >= 0.11) continue;
     const hy = g.surf[x];
     if (tileAt(g, x, hy) !== T.GRASS) continue;
-    const h = irnd(4, 7);
+    const h = irnd(40, 70);
     let ok = true;
-    for (let y = hy - h - 2; y < hy; y++) if (tileAt(g, x, y) !== T.AIR) ok = false;
+    for (let y = hy - h - 20; y < hy; y++) if (tileAt(g, x, y) !== T.AIR) ok = false;
     if (!ok) continue;
-    for (let y = hy - h; y < hy; y++) { g.tiles[idxOf(x, y)] = T.TREE; g.hpArr[idxOf(x, y)] = DEFS[T.TREE].hp; }
-    for (let dy = -2; dy <= 1; dy++)
-      for (let dx = -2; dx <= 2; dx++) {
-        if (dx === 0 || Math.abs(dx) + Math.abs(dy) > 3) continue;
-        const lx = x + dx, ly = hy - h - 1 + dy;
+    for (let y = hy - h; y < hy; y++) { g.tiles[idxOf(x, y)] = T.TREE; g.hpArr[idxOf(x, y)] = cellHp(T.TREE); }
+    for (let dy = -20; dy <= 10; dy++)
+      for (let dx = -20; dx <= 20; dx++) {
+        if (dx === 0 || Math.abs(dx) + Math.abs(dy) > 30) continue;
+        const lx = x + dx, ly = hy - h - 10 + dy;
         if (lx < 0 || ly < 0 || lx >= g.W || ly >= g.H) continue;
         if (tileAt(g, lx, ly) === T.AIR) {
           g.tiles[idxOf(lx, ly)] = T.LEAF;
-          g.hpArr[idxOf(lx, ly)] = DEFS[T.LEAF].hp;
+          g.hpArr[idxOf(lx, ly)] = cellHp(T.LEAF);
         }
       }
   }
@@ -276,7 +321,10 @@ export function createGame(): Game {
     layCut: null,
     dig: null,
     collapsing: false,
-    cam: { x: 0, y: 0, z: 1.3 },
+    structT: 0,
+    cam: { x: 0, y: 0, z: 0.3 },
+    rect: null,
+    tileVer: 0,
     shake: 0,
     msgs: [], msgId: 0,
     input: { l: false, r: false, u: false, d: false, uPrev: false, jumpBuffer: 0, jumpCoyote: 0, mx: 0, my: 0, cw: 800, ch: 600, mouseDown: false, rDown: false },
@@ -290,10 +338,10 @@ export function createGame(): Game {
   g.disaster = DISASTERS[irnd(0, DISASTERS.length - 1)];
   g.money = irnd(900, 2600) * 1000;
   const src = MONEY_SOURCES[irnd(0, MONEY_SOURCES.length - 1)];
-  const cx = Math.floor(g.W / 2) + irnd(-8, 8);
+  const cx = Math.floor(g.W / 2) + irnd(-80, 80);
   g.player.x = cx + 0.5;
-  g.player.y = surfaceY(g, cx) - 2.2;
-  g.cam.x = g.player.x; g.cam.y = g.player.y - 1;
+  g.player.y = surfaceY(g, cx) - 22;
+  g.cam.x = g.player.x; g.cam.y = g.player.y - 10;
   pushMsg(g, `СРОЧНО: ${g.disaster.news[0]}`, "news");
   pushMsg(g, `Ресурсный резерв — ${g.money.toLocaleString("ru-RU")} ₽ (${src}).`, "good");
   pushMsg(g, `До бедствия ${PREP_DAYS} дней. Возводите убежище! (B — снабжение, H — инструкция)`, "warn");
@@ -305,8 +353,11 @@ export function createGame(): Game {
 export const priceOf = (g: Game, id: ItemId): number =>
   Math.ceil((ITEMS[id].price * g.priceMul) / 10) * 10;
 
+// сколько клеток приходит за единицу цены
+export const itemPer = (id: ItemId): number => ITEMS[id]?.per ?? 1;
+
 export function buy(g: Game, id: ItemId, qty: number): boolean {
-  const total = priceOf(g, id) * qty;
+  const total = Math.ceil(priceOf(g, id) * qty / itemPer(id));
   if (g.money < total) { pushMsg(g, "Не хватает денег!", "bad"); return false; }
   g.money -= total;
   g.stats.spent += total;
@@ -320,14 +371,21 @@ export function buy(g: Game, id: ItemId, qty: number): boolean {
 function toolPower(sel: string, tileId: number): number {
   if (tileId === T.BEDROCK) return 0;
   if (sel === "jackhammer") return 6.5;
-  const soft = tileId === T.GRASS || tileId === T.DIRT || tileId === T.LEAF;
-  const wood = tileId === T.TREE || tileId === T.PLANKS || tileId === T.DOOR || tileId === T.LADDER;
-  const hard = tileId === T.STONE || tileId === T.STONEBLOCK || tileId === T.BRICK || tileId === T.CONCRETE || tileId === T.STEEL || tileId === T.LEAD || tileId === T.HATCH || tileId === T.STEELDOOR;
+  const soft = tileId === T.GRASS || tileId === T.DIRT || tileId === T.LEAF || tileId === T.SAND || tileId === T.SANDBAG || tileId === T.INSUL || tileId === T.SHEET;
+  const wood = tileId === T.TREE || tileId === T.PLANKS || tileId === T.DOOR || tileId === T.LADDER || tileId === T.PROP_WOOD;
+  const hard = tileId === T.STONE || tileId === T.STONEBLOCK || tileId === T.BRICK || tileId === T.CONCRETE || tileId === T.STEEL || tileId === T.LEAD || tileId === T.HATCH || tileId === T.STEELDOOR || tileId === T.LADDER_STEEL || tileId === T.PROFLIST || tileId === T.MESH;
   if (sel === "pickaxe") {
     if (hard) return tileId === T.CONCRETE || tileId === T.STEEL || tileId === T.LEAD || tileId === T.HATCH || tileId === T.STEELDOOR ? 0.45 : 1;
     if (soft) return 0.7;
     if (wood) return 0.5;
     return 0.35;
+  }
+  if (sel === "drill") {
+    if (tileId === T.STEEL || tileId === T.LEAD || tileId === T.STEELDOOR) return 0.2;
+    if (hard) return 1.6;
+    if (soft) return 1.4;
+    if (wood) return 1.6;
+    return 0.6;
   }
   if (sel === "axe") {
     if (tileId === T.TREE || tileId === T.LEAF) return 1.7;
@@ -343,7 +401,7 @@ function toolPower(sel: string, tileId: number): number {
 }
 
 export function distToPlayer(g: Game, wx: number, wy: number): number {
-  return Math.hypot(wx - g.player.x, wy - (g.player.y - 0.9));
+  return Math.hypot(wx - g.player.x, wy - (g.player.y - 9));
 }
 
 export function startDig(g: Game, wx: number, wy: number) {
@@ -358,7 +416,7 @@ export function startDig(g: Game, wx: number, wy: number) {
     const dev = mountDev(v);
     const hasDev = dev !== 0 && dev !== T.PIPE;
     const mk: "pipe" | "wire" | "dev" = mountHasPipe(v) ? "pipe" : mountHasWire(v) ? "wire" : "dev";
-    const need = mk === "pipe" ? 0.15 : mk === "wire" ? 0.2 : hasDev ? 0.35 : 0.2;
+    const need = mk === "pipe" ? 0.015 : mk === "wire" ? 0.02 : hasDev ? 0.035 : 0.02;
     if (!g.dig || g.dig.idx !== i || !g.dig.mount)
       g.dig = { idx: i, t: 0, need, mount: true, mountPipe: mk === "pipe", mountWire: mk === "wire" };
     return;
@@ -371,7 +429,8 @@ export function startDig(g: Game, wx: number, wy: number) {
     g.dig = { idx: i, t: 0, need: 1e9 };
     return;
   }
-  const need = DEFS[id].dig / p;
+  // клетка 10 см — время копания пропорционально объему (м³: 1000 клеток)
+  const need = DEFS[id].dig / (p * 1000);
   if (!g.dig || g.dig.idx !== i) g.dig = { idx: i, t: 0, need };
 }
 
@@ -380,14 +439,28 @@ function breakTile(g: Game, i: number, refund: boolean, silent = false) {
   const id = g.tiles[i];
   if (id === T.AIR || id === T.BEDROCK) return;
   const def = DEFS[id];
-  if (id === T.DOOR || id === T.STEELDOOR || id === T.HATCH) {
-    const m = g.meta.get(i);
-    const other = m?.pair !== undefined ? m.pair : m?.top;
-    if (other !== undefined) { g.tiles[other] = T.AIR; g.meta.delete(other); g.placed.delete(other); }
-    g.meta.delete(i);
+  // многозачерковое устройство (дверь, люк, генератор...): сносим целиком
+  const m0 = g.meta.get(i);
+  const rootIdx = m0?.root !== undefined ? m0.root : (m0?.cells ? i : -1);
+  if (rootIdx >= 0) {
+    const rm = g.meta.get(rootIdx);
+    const cells = rm?.cells ?? [rootIdx];
+    for (const c of cells) {
+      g.tiles[c] = T.AIR;
+      g.meta.delete(c);
+      g.placed.delete(c);
+      g.water[c] = 0;
+      recomputeColumn(g, c % g.W);
+    }
+    g.tileVer++;
     if (refund && def.item) g.inv[def.item] = (g.inv[def.item] ?? 0) + 1;
-  } else if (refund && def.item) {
-    if (id === T.TREE) g.inv.wood = (g.inv.wood ?? 0) + 2;
+    g.dirtySeal = true; g.dirtyPower = true;
+    g.stats.dug++;
+    g.structDirty = true;
+    return;
+  }
+  if (refund && def.item) {
+    if (id === T.TREE) g.inv.wood = (g.inv.wood ?? 0) + 1;
     else if (id !== T.LEAF) g.inv[def.item] = (g.inv[def.item] ?? 0) + 1;
   }
   if (id === T.GENERATOR || id === T.SOLAR || id === T.FILTER || id === T.HEATER)
@@ -397,6 +470,7 @@ function breakTile(g: Game, i: number, refund: boolean, silent = false) {
   g.water[i] = 0;
   g.placed.delete(i);
   recomputeColumn(g, x);
+  g.tileVer++;
   g.dirtySeal = true; g.dirtyPower = true;
   g.stats.dug++;
   spawnParticles(g, x + 0.5, y + 0.5, 5, "dust");
@@ -408,24 +482,27 @@ function breakTile(g: Game, i: number, refund: boolean, silent = false) {
 // НАГРУЗКА И ОБВАЛЫ: у материалов есть вес, несущая способность и пролёт.
 // ============================================================
 
-// масса всей стопки несущих блоков прямо над (x, y)
+// масса всей стопки несущих блоков прямо над (x, y); рама (двери/люк) вес не передаёт
 export function stackLoadAbove(g: Game, x: number, y: number): number {
   let L = 0;
   for (let yy = y - 1; yy >= 0; yy--) {
-    const d = DEFS[g.tiles[idxOf(x, yy)]];
+    const id = g.tiles[idxOf(x, yy)];
+    if (isFrame(id)) break;
+    const d = DEFS[id];
     if (!d.mass || !d.solid) break;
-    L += d.mass;
+    L += cellMass(id);
   }
   return L;
 }
 
-// несущая способность конкретной клетки: насыпная земля/дёрн, поставленные игроком,
+// несущая способность конкретной клетки: насыпная земля/дёрн/песок/мешки, поставленные игроком,
 // — это рыхлая засыпка, а не материк, и держит совсем немного
 export function capOf(g: Game, i: number): number {
-  const d = DEFS[g.tiles[i]];
-  const cap = d.cap ?? 0;
-  if (cap >= 1e8 && g.placed.has(i) && (g.tiles[i] === T.DIRT || g.tiles[i] === T.GRASS))
-    return 3500; // насыпной грунт: уплотнён слабо
+  const id = g.tiles[i];
+  const d = DEFS[id];
+  const cap = cellCap(d);
+  if (cap >= 1e5 && g.placed.has(i) && (id === T.DIRT || id === T.GRASS || id === T.SAND))
+    return 35; // насыпной грунт на клетку: уплотнён слабо
   return cap;
 }
 
@@ -433,21 +510,23 @@ export function capOf(g: Game, i: number): number {
 // вес плит/пролётов, переданный на опоры), для визуальных трещин-предупреждений
 export function stressOf(g: Game, i: number): number {
   if (!g.placed.has(i)) return 0;
-  const d = DEFS[g.tiles[i]];
-  const cap = d.cap ?? 0;
-  if (!cap || cap >= 1e8) return 0;
-  const L = g.loadArr[i] || stackLoadAbove(g, i % g.W, Math.floor(i / g.W)) + (d.mass || 0);
+  const id = g.tiles[i];
+  const d = DEFS[id];
+  const cap = cellCap(d);
+  if (!cap || cap >= 1e5) return 0;
+  const L = g.loadArr[i] || stackLoadAbove(g, i % g.W, Math.floor(i / g.W)) + cellMass(id);
   return clamp(L / cap, 0, 1);
 }
 
 // ---------- глобальный расчёт конструкции ----------
-// После любого изменения клетки весь мир пересчитывается за один проход:
+// После любого изменения клетки весь мир пересчитывается за один проход (не чаще
+// раза в 0.25 с — мир большой):
 //  1) Дейкстра стабильности: корни — природные клетки (не поставленные игроком).
 //     Поток опоры: вверх свободно (стопка), вниз свободно (подвес цепочкой любой
 //     глубины), горизонталь +1 шаг с бюджетом span принимающей клетки.
+//     Двери/люк опорой НЕ служат (не входят в граф), подпорки служат (несут вниз).
 //  2) Вес: стопки сверху вниз; нагрузка плит/пролётов (клеток без опоры снизу)
-//     переносится на крайние опоры и давит на их колонны; подвесы передают
-//     вес цепочки вверх на якорь.
+//     переносится на крайние опоры и давит на их колонны; подвесные цепочки тянут якорь.
 //  3) Отказы: клетки без опоры — обвал; клетки с весом выше предела — смятие.
 //     Мир пересчитывается на следующих кадрах, пока всё не уляжется.
 const scratchSat = new Uint8Array(WORLD_W * WORLD_H); // клетка сидит (сжатие снизу)
@@ -462,13 +541,15 @@ export function structPass(g: Game) {
   dist.fill(-1); load.fill(0);
   sat.fill(0); hung.fill(0); recv.fill(0); vt.fill(0);
   const solid = (i: number) => isSolid(g, i);
+  // несущая клетка — по таблице флагов (двери/люк исключены, подпорки включены)
+  const carry = (i: number) => CARRY_FLAG[g.tiles[i]] === 1;
   const nat = (i: number) => !g.placed.has(i);
 
   // 1) Дейкстра стабильности (вёдерная очередь: дистанции — малые целые)
-  const MAXD = 16;
+  const MAXD = 96;
   const buckets: number[][] = Array.from({ length: MAXD + 2 }, () => []);
   for (let i = 0; i < N; i++) {
-    if (!solid(i) || g.placed.has(i)) continue;
+    if (!carry(i) || g.placed.has(i)) continue;
     dist[i] = 0; buckets[0].push(i); // природный массив — корень опоры
   }
   for (let d = 0; d <= MAXD; d++) {
@@ -480,24 +561,24 @@ export function structPass(g: Game) {
       // вверх (стопка) и вниз (подвес) — бесплатно, только в поставленные клетки
       if (y > 0) {
         const ni = i - W;
-        if (g.placed.has(ni) && solid(ni) && (dist[ni] < 0 || dist[ni] > d)) { dist[ni] = d; buckets[d].push(ni); }
+        if (g.placed.has(ni) && carry(ni) && (dist[ni] < 0 || dist[ni] > d)) { dist[ni] = d; buckets[d].push(ni); }
       }
       if (y < H - 1) {
         const ni = i + W;
-        if (g.placed.has(ni) && solid(ni) && (dist[ni] < 0 || dist[ni] > d)) { dist[ni] = d; buckets[d].push(ni); }
+        if (g.placed.has(ni) && carry(ni) && (dist[ni] < 0 || dist[ni] > d)) { dist[ni] = d; buckets[d].push(ni); }
       }
       // горизонталь — пролёт: бюджет span принимающей клетки
       if (x > 0) {
         const ni = i - 1;
         const nd = d + 1;
-        if (g.placed.has(ni) && solid(ni) && nd <= (DEFS[g.tiles[ni]].span ?? 0) && (dist[ni] < 0 || dist[ni] > nd)) {
+        if (g.placed.has(ni) && carry(ni) && nd <= spanCells(g.tiles[ni]) && (dist[ni] < 0 || dist[ni] > nd)) {
           dist[ni] = nd; buckets[nd].push(ni);
         }
       }
       if (x < W - 1) {
         const ni = i + 1;
         const nd = d + 1;
-        if (g.placed.has(ni) && solid(ni) && nd <= (DEFS[g.tiles[ni]].span ?? 0) && (dist[ni] < 0 || dist[ni] > nd)) {
+        if (g.placed.has(ni) && carry(ni) && nd <= spanCells(g.tiles[ni]) && (dist[ni] < 0 || dist[ni] > nd)) {
           dist[ni] = nd; buckets[nd].push(ni);
         }
       }
@@ -505,29 +586,31 @@ export function structPass(g: Game) {
   }
 
   // кто на чём держится: сидит (сжатие снизу) / висит (растяжение сверху) / пролёт
-  for (let i = 0; i < N; i++) if (!g.placed.has(i) && solid(i)) sat[i] = 1; // природный массив
+  for (let i = 0; i < N; i++) if (!g.placed.has(i) && carry(i)) sat[i] = 1; // природный массив
   for (let x = 0; x < W; x++) {
     for (let y = H - 1; y >= 0; y--) { // снизу вверх по колонке
       const i = y * W + x;
-      if (!g.placed.has(i) || !solid(i) || dist[i] < 0) continue;
+      if (!g.placed.has(i) || !carry(i) || dist[i] < 0) continue;
       if (y === H - 1) { sat[i] = 1; continue; } // дно мира — опора
       const below = i + W;
-      if (solid(below) && (nat(below) || (dist[below] >= 0 && sat[below]))) sat[i] = 1;
+      if (carry(below) && (nat(below) || (dist[below] >= 0 && sat[below]))) sat[i] = 1;
     }
   }
   for (let i = W; i < N; i++) {
-    if (!g.placed.has(i) || !solid(i) || dist[i] < 0 || sat[i]) continue;
-    if (solid(i - W) && dist[i - W] >= 0) hung[i] = 1; // держится сверху — растяжение
+    if (!g.placed.has(i) || !carry(i) || dist[i] < 0 || sat[i] || isProp(g.tiles[i])) continue;
+    if (carry(i - W) && dist[i - W] >= 0) hung[i] = 1; // держится сверху — растяжение
   }
 
-  // 2а) вес стопок сверху вниз (до переноса через пролёты)
+  // 2а) вес стопок сверху вниз (до переноса через пролёты); рама вес не передаёт
   for (let x = 0; x < W; x++) {
     let acc = 0;
     for (let y = 0; y < H; y++) {
       const i = y * W + x;
-      if (!solid(i)) { acc = 0; continue; }
+      const id = g.tiles[i];
+      if (!carry(i)) { acc = 0; vt[i] = 0; continue; }
+      if (isFrame(id)) { acc = 0; vt[i] = 0; continue; }
       if (hung[i]) acc = 0; // растяжение: вес сверху не давит сквозь подвес
-      acc += DEFS[g.tiles[i]].mass || 0;
+      acc += cellMass(id);
       vt[i] = acc;
     }
   }
@@ -537,17 +620,17 @@ export function structPass(g: Game) {
     let x = 0;
     while (x < W) {
       const i0 = y * W + x;
-      if (!(g.placed.has(i0) && solid(i0) && dist[i0] >= 0 && !sat[i0] && !hung[i0])) { x++; continue; }
+      if (!(g.placed.has(i0) && carry(i0) && dist[i0] >= 0 && !sat[i0] && !hung[i0])) { x++; continue; }
       let x1 = x;
       while (x1 + 1 < W) {
         const j = y * W + x1 + 1;
-        if (!(g.placed.has(j) && solid(j) && dist[j] >= 0 && !sat[j] && !hung[j])) break;
+        if (!(g.placed.has(j) && carry(j) && dist[j] >= 0 && !sat[j] && !hung[j])) break;
         x1++;
       }
-      // опоры по краям пролёта: стабильные solid-клетки (природные/сидящие/подвешенные)
+      // опоры по краям пролёта: стабильные несущие клетки (природные/сидящие/подвешенные)
       const li = i0 - 1, ri = y * W + x1 + 1;
-      const supL = x > 0 && solid(li) && dist[li] >= 0 ? li : -1;
-      const supR = x1 < W - 1 && solid(ri) && dist[ri] >= 0 ? ri : -1;
+      const supL = x > 0 && carry(li) && dist[li] >= 0 ? li : -1;
+      const supR = x1 < W - 1 && carry(ri) && dist[ri] >= 0 ? ri : -1;
       if (supL >= 0 || supR >= 0) {
         const flOf = (xx: number) => {
           const dl = xx - x + 1, dr = x1 - xx + 1;
@@ -582,21 +665,21 @@ export function structPass(g: Game) {
 
   // 2в) подвесные цепочки: звено несёт себя и всё ниже, цепь тянет якорь вниз
   for (let i = W; i < N; i++) {
-    if (!hung[i] || !g.placed.has(i) || !solid(i)) continue;
+    if (!hung[i] || !g.placed.has(i) || !carry(i)) continue;
     if (hung[i - W] && g.placed.has(i - W)) continue; // не верх цепочки
     const x = i % W;
     const cells: number[] = [];
     let j = i;
-    while (j < N && j % W === x && hung[j] && g.placed.has(j) && solid(j)) {
+    while (j < N && j % W === x && hung[j] && g.placed.has(j) && carry(j)) {
       cells.push(j); j += W;
     }
     let suffix = 0;
     for (let k = cells.length - 1; k >= 0; k--) {
-      suffix += (DEFS[g.tiles[cells[k]]].mass || 0) + recv[cells[k]];
+      suffix += cellMass(g.tiles[cells[k]]) + recv[cells[k]];
       load[cells[k]] = suffix;
     }
     const anchor = i - W;
-    if (anchor >= 0 && solid(anchor)) recv[anchor] += suffix;
+    if (anchor >= 0 && carry(anchor)) recv[anchor] += suffix;
   }
 
   // 2г) финальные нагрузки: стопки + принятый вес от пролётов и подвесов
@@ -604,22 +687,23 @@ export function structPass(g: Game) {
     let acc = 0;
     for (let y = 0; y < H; y++) {
       const i = y * W + x;
-      if (!solid(i)) { acc = 0; continue; }
+      const id = g.tiles[i];
+      if (!carry(i) || isFrame(id)) { acc = 0; continue; }
       if (hung[i]) { acc = 0; continue; } // звено подвеса посчитано цепочкой
       if (!sat[i] && dist[i] >= 0) { load[i] += recv[i]; acc = 0; continue; } // пролётная клетка: вес ушёл по горизонтали
-      acc += (DEFS[g.tiles[i]].mass || 0) + recv[i];
+      acc += cellMass(id) + recv[i];
       load[i] += acc;
     }
   }
 
-  // 3) отказы
+  // 3) отказы (рама — двери/люк — не отказывает никогда)
   const unstable: number[] = [];
   const crushed: number[] = [];
   for (let i = 0; i < N; i++) {
-    if (!g.placed.has(i) || !solid(i)) continue;
+    if (!g.placed.has(i) || !carry(i) || isFrame(g.tiles[i])) continue;
     if (dist[i] < 0) { unstable.push(i); continue; }
     const cap = capOf(g, i);
-    if (cap < 1e8 && load[i] > cap) crushed.push(i);
+    if (cap < 1e5 && load[i] > cap) crushed.push(i);
   }
   if (unstable.length) collapseCheck(g, unstable);
   if (crushed.length) {
@@ -645,24 +729,41 @@ export function structPass(g: Game) {
 // возвращает план (нужно ли крушить хрупкие опоры, куда упадёт блок).
 export interface SupportPlan { ok: boolean; why: string; crush: number[]; landY: number; load: number; }
 
-export function supportCheck(g: Game, x: number, y: number, nameNew: string, massNew: number, capNew: number, spanNew: number): SupportPlan {
+export function supportCheck(g: Game, x: number, y: number, nameNew: string, massNew: number, capNew: number, spanNew: number, isNewProp = false): SupportPlan {
   const fail = (why: string): SupportPlan => ({ ok: false, why, crush: [], landY: y, load: massNew });
   if (x < 0 || y < 0 || x >= g.W || y >= g.H) return fail("за границей мира");
   const stackAbove = stackLoadAbove(g, x, y);
+  const carryAt = (i: number) => {
+    const id = g.tiles[i];
+    if (isFrame(id)) return false;
+    return isSolid(g, i) || isProp(id);
+  };
+
+  // подпорка — сжатый элемент: ставится только стоймя на опору снизу (грунт, блок, другая подпорка)
+  if (isNewProp) {
+    if (y + 1 >= g.H) return { ok: true, why: "", crush: [], landY: y, load: massNew }; // дно мира
+    const belowI = idxOf(x, y + 1);
+    if (carryAt(belowI)) return { ok: true, why: "", crush: [], landY: y, load: massNew };
+    return fail("подпорке нужна опора снизу — она работает только на сжатие");
+  }
 
   // подвес на чём-то сверху (кладка «снизу вверх от потолка»):
-  // потолок тоже имеет предел прочности — он должен выдержать наш вес
-  if (y > 0 && isSolid(g, idxOf(x, y - 1))) {
+  // потолок тоже имеет предел прочности — он должен выдержать наш вес.
+  // Рама (двери/люк) опорой не считается.
+  if (y > 0) {
     const aboveI = idxOf(x, y - 1);
-    const capA = capOf(g, aboveI);
-    const L = massNew + stackAbove;
-    if (capA < 1e8 && L > capA)
-      return fail(`${DEFS[g.tiles[aboveI]].name.toLowerCase()} сверху держит только ${fmtWeight(capA)} — подвесить ${fmtWeight(massNew)} не выйдет`);
-    return { ok: true, why: "", crush: [], landY: y, load: L };
+    const aboveId = g.tiles[aboveI];
+    if (!isFrame(aboveId) && (isSolid(g, aboveI) || isProp(aboveId))) {
+      const capA = capOf(g, aboveI);
+      const L = massNew + stackAbove;
+      if (capA < 1e5 && capA > 0 && L > capA)
+        return fail(`${DEFS[aboveId].name.toLowerCase()} сверху держит только ${fmtWeight(capA)} — подвесить ${fmtWeight(massNew)} не выйдет`);
+      return { ok: true, why: "", crush: [], landY: y, load: L };
+    }
   }
 
   // собственный предел прочности: стекло под стопой бетона не поставить
-  if (capNew < 1e8 && stackAbove > capNew)
+  if (capNew < 1e5 && capNew > 0 && stackAbove > capNew)
     return fail(`${nameNew} не удержит ${fmtWeight(stackAbove)} сверху`);
 
   // падение вниз с проламыванием хрупких опор (симуляция: проломленные клетки = воздух)
@@ -674,7 +775,10 @@ export function supportCheck(g: Game, x: number, y: number, nameNew: string, mas
     if (sy >= g.H) break;
     const belowI = idxOf(x, sy);
     const belowCrushed = crushed.has(belowI);
-    if (!belowCrushed && isSolid(g, belowI)) {
+    const belowId = g.tiles[belowI];
+    // рама (двери/люк) — не опора: считаем как пустоту
+    if (!belowCrushed && isFrame(belowId)) break;
+    if (!belowCrushed && carryAt(belowI)) {
       // цепочка опор вниз: каждая несущая клетка держит всё, что выше
       let L = massNew + stackAbove;
       let k = sy;
@@ -682,12 +786,12 @@ export function supportCheck(g: Game, x: number, y: number, nameNew: string, mas
       while (k < g.H) {
         const ii = idxOf(x, k);
         if (crushed.has(ii)) { k++; continue; } // проломлено — считаем воздухом
-        if (!isSolid(g, ii)) break;
-        const d = DEFS[g.tiles[ii]];
-        L += d.mass || 0;
+        if (!carryAt(ii)) break;
+        const tid = g.tiles[ii];
+        L += cellMass(tid);
         const cap = capOf(g, ii);
-        if (cap < 1e8 && L > cap) { failIdx = k; failCap = cap; break; }
-        if (cap >= 1e8) { k = g.H; break; } // грунт и порода держат всё
+        if (cap < 1e5 && cap > 0 && L > cap) { failIdx = k; failCap = cap; break; }
+        if (cap >= 1e5) { k = g.H; break; } // грунт и порода держат всё
         k++;
       }
       if (failIdx < 0)
@@ -712,7 +816,7 @@ export function supportCheck(g: Game, x: number, y: number, nameNew: string, mas
     return { ok: true, why: "", crush: [], landY: y, load: massNew + stackAbove };
   if (crush.length === 0)
     return fail(spanNew > 0
-      ? `${nameNew.toLowerCase()}: до ближайшей опоры дальше ${spanNew} м — нужна подпорка`
+      ? `${nameNew.toLowerCase()}: до ближайшей опоры дальше ${spanNew / M2T} м — нужна подпорка или стойка`
       : `${nameNew.toLowerCase()} не держится в воздухе — нужна опора снизу или сверху`);
   return fail("опора не выдержала — под блоком пустота до самого низа");
 }
@@ -743,18 +847,18 @@ function collapseCheck(g: Game, seeds: number[]) {
   let fallen = 0;
   const q = [...new Set(seeds)];
   try {
-    while (q.length && fallen < 120) {
+    while (q.length && fallen < 240) {
       const i = q.shift()!;
       const id = g.tiles[i];
       const d = DEFS[id];
-      if (!d.mass || !d.solid) continue;
+      if (!d.mass || (!d.solid && !isProp(id))) continue;
       const x = i % g.W, y = Math.floor(i / g.W);
-      const dmg = Math.min(55, (d.mass ?? 0) / 120);
+      const dmg = Math.min(5.5, cellMass(id) / 1.2);
       const p = g.player;
-      if (Math.hypot(p.x - (x + 0.5), (p.y - 0.9) - (y + 0.5)) < 2.2)
+      if (Math.hypot(p.x - (x + 0.5), (p.y - 9) - (y + 0.5)) < 22)
         hurtPlayer(g, dmg, "обвал конструкции");
       for (const e of [...g.enemies]) {
-        if (Math.hypot(e.x - (x + 0.5), (e.y - 0.9) - (y + 0.5)) < 2.2) {
+        if (Math.hypot(e.x - (x + 0.5), (e.y - 9) - (y + 0.5)) < 22) {
           e.hp -= dmg * 1.4;
           if (e.hp <= 0) killEnemy(g, e);
         }
@@ -841,9 +945,76 @@ export function loadProbe(g: Game): { text: string; bad: boolean } | null {
   if (!STRUCT_IDS.has(def.place)) return null;
   const wx = g.input.wx, wy = g.input.wy;
   if (wx === undefined || wy === undefined) return null;
-  const plan = supportCheck(g, Math.floor(wx), Math.floor(wy), d.name, d.mass || 0, d.cap ?? 0, d.span ?? 0);
+  const isProp = PROP_IDS.has(def.place);
+  const plan = supportCheck(g, Math.floor(wx), Math.floor(wy), d.name, cellMass(def.place), cellCap(d), spanCells(def.place), isProp);
   if (!plan.ok) return { text: plan.why, bad: true };
-  return { text: `вес ${fmtWeight(d.mass ?? 0)} · пролёт до ${d.span ?? 0} м`, bad: false };
+  const cap = cellCap(d);
+  const span = spanCells(def.place);
+  const parts: string[] = [`вес ${fmtWeight(cellMass(def.place))}/кл`];
+  if (cap > 0 && cap < 1e5) parts.push(`несёт до ${fmtWeight(cap)}`);
+  if (span > 0) parts.push(`пролёт до ${span / M2T} м`);
+  return { text: parts.join(" · "), bad: false };
+}
+
+// можно ли тянуть выбранный предмет прямоугольником (материалы и подпорки)
+export function rectItemOk(item: string): boolean {
+  const def = ITEMS[item as ItemId];
+  if (!def?.place || def.mount) return false;
+  return STRUCT_IDS.has(def.place);
+}
+
+export interface RectResult { placed: number; total: number; far: number; }
+
+// прямоугольная заливка: столбцы снизу вверх; проверка опор — глобальным расчётом
+// (неподдержанные клетки честно обвалятся), материал берётся из инвентаря
+export function placeRect(g: Game, item: ItemId, ax: number, ay: number, bx: number, by: number): RectResult {
+  const def = ITEMS[item];
+  const placeId = def?.place;
+  if (!placeId || def.mount || !STRUCT_IDS.has(placeId)) return { placed: 0, total: 0, far: 0 };
+  const x0 = clamp(Math.floor(Math.min(ax, bx)), 0, g.W - 1);
+  const x1 = clamp(Math.floor(Math.max(ax, bx)), 0, g.W - 1);
+  const y0 = clamp(Math.floor(Math.min(ay, by)), 0, g.H - 1);
+  const y1 = clamp(Math.floor(Math.max(ay, by)), 0, g.H - 1);
+  const total = (x1 - x0 + 1) * (y1 - y0 + 1);
+  let placed = 0, far = 0;
+  const cols: number[] = [];
+  for (let x = x0; x <= x1; x++) {
+    let colTouched = false;
+    for (let y = y1; y >= y0; y--) { // снизу вверх
+      const i = idxOf(x, y);
+      const cur = g.tiles[i];
+      if (cur !== T.AIR && cur !== T.LEAF) continue;
+      if (g.water[i]) continue;
+      if (distToPlayer(g, x + 0.5, y + 0.5) > REACH) { far++; continue; }
+      if ((g.inv[item] ?? 0) <= 0) {
+        x = x1 + 1; // материал кончился — останавливаемся
+        break;
+      }
+      g.tiles[i] = placeId;
+      g.hpArr[i] = cellHp(placeId);
+      g.inv[item] = (g.inv[item] ?? 0) - 1;
+      if (g.mount[i]) removeMount(g, i, true, "all", true);
+      g.placed.add(i);
+      g.stats.placed++;
+      placed++;
+      colTouched = true;
+    }
+    if (colTouched) cols.push(x);
+    if ((g.inv[item] ?? 0) <= 0) break;
+  }
+  for (const c of cols) recomputeColumn(g, c);
+  if (placed > 0) {
+    g.tileVer++;
+    g.structDirty = true;
+    g.dirtySeal = true; g.dirtyPower = true;
+    const w = ((x1 - x0 + 1) / M2T).toFixed(1).replace(".", ",");
+    const h = ((y1 - y0 + 1) / M2T).toFixed(1).replace(".", ",");
+    let msg = `Построено ${placed} кл. (${w}×${h} м)`;
+    if (placed < total && (g.inv[item] ?? 0) <= 0) msg += " — материал кончился";
+    if (far > 0) msg += ` · ${far} вне досягаемости`;
+    pushMsg(g, msg + ".", placed < total ? "warn" : "info");
+  }
+  return { placed, total, far };
 }
 
 // ---------- установка блоков ----------
@@ -875,13 +1046,14 @@ export function canPlaceAt(g: Game, wx: number, wy: number, force?: ItemId): { o
       const nx = x + dx, ny = y + dy;
       if (nx < 0 || ny < 0 || nx >= g.W || ny >= g.H) continue;
       const ni = idxOf(nx, ny);
-      if (isSolid(g, ni)) { attach = true; break; }
-      const nv = g.mount[ni], tid = g.tiles[ni];
+      const ntid = g.tiles[ni];
+      if (isSolid(g, ni) || isProp(ntid)) { attach = true; break; }
+      const nv = g.mount[ni];
       if (isPipe) {
         // труба соединяется с трубой, фильтром или выходит на открытое небо (воздухозаборник)
-        if (mountHasPipe(nv) || tid === T.FILTER || mountDev(nv) === T.FILTER || isSky(g, nx, ny)) { attach = true; break; }
+        if (mountHasPipe(nv) || ntid === T.FILTER || mountDev(nv) === T.FILTER || isSky(g, nx, ny)) { attach = true; break; }
       } else {
-        const conductive = tid === T.WIRE || mountHasWire(nv) || (tid !== T.AIR && DEFS[tid].device) || (mountDev(nv) !== 0 && DEFS[mountDev(nv)].device);
+        const conductive = ntid === T.WIRE || mountHasWire(nv) || (ntid !== T.AIR && DEFS[ntid].device) || (mountDev(nv) !== 0 && DEFS[mountDev(nv)].device);
         if ((isWire || def.place === T.LAMP) && conductive) { attach = true; break; }
       }
     }
@@ -890,16 +1062,45 @@ export function canPlaceAt(g: Game, wx: number, wy: number, force?: ItemId): { o
     return { ok: true, why: "" };
   }
 
+  const placeId = def.place;
+  const d = DEFS[placeId];
+  // габаритные устройства (двери, люк, приборы): проверяем весь прямоугольник.
+  // стоячие устройства — якорь ЛЕВЫЙ НИЖНИЙ (растут вверх от клика),
+  // люк — якорь ЛЕВЫЙ ВЕРХНИЙ (уходит вниз, в пол)
+  const foot = d.foot ?? [1, 1];
+  if (foot[0] > 1 || foot[1] > 1) {
+    const ax = x, ay = placeId === T.HATCH ? y : y - foot[1] + 1;
+    let airOk = true, water = false;
+    let frameTouch = false;
+    for (let fy = ay; fy < ay + foot[1] && airOk; fy++)
+      for (let fx = ax; fx < ax + foot[0]; fx++) {
+        if (fx < 0 || fy < 0 || fx >= g.W || fy >= g.H) return { ok: false, why: "за границей" };
+        const ci = idxOf(fx, fy);
+        const tid = g.tiles[ci];
+        if (tid !== T.AIR && tid !== T.LEAF) { airOk = false; break; }
+        if (g.water[ci]) water = true;
+      }
+    if (!airOk) return { ok: false, why: placeId === T.HATCH ? "нужно 90×90 см свободного места" : placeId === T.STEELDOOR || placeId === T.DOOR ? "нужен проём 90×200 см" : "нужно место под габарит" };
+    if (water) return { ok: false, why: "вода" };
+    // рама: хотя бы одна несущая клетка по периметру (двери/люк не считаются)
+    for (let fy = ay - 1; fy <= ay + foot[1] && !frameTouch; fy++)
+      for (let fx = ax - 1; fx <= ax + foot[0]; fx++) {
+        if (fx < 0 || fy < 0 || fx >= g.W || fy >= g.H) continue;
+        const tid = g.tiles[idxOf(fx, fy)];
+        if ((isSolid(g, idxOf(fx, fy)) || isProp(tid)) && !isFrame(tid)) { frameTouch = true; break; }
+      }
+    if (!frameTouch) return { ok: false, why: "нужна рама: хотя бы одна стена или опора рядом" };
+    if ((placeId === T.SOLAR || placeId === T.SOLAR2) && !isSky(g, ax, ay))
+      return { ok: false, why: "панелям нужно открытое небо" };
+    return { ok: true, why: "" };
+  }
+
   if (cur !== T.AIR && cur !== T.LEAF) return { ok: false, why: "занято" };
   if (g.water[i]) return { ok: false, why: "вода" };
-  const placeId = def.place;
-  if ((placeId === T.DOOR || placeId === T.STEELDOOR) && tileAt(g, x, y - 1) !== T.AIR)
-    return { ok: false, why: "нужно 2 м высоты" };
   if (placeId === T.SOLAR && !isSky(g, x, y))
     return { ok: false, why: "панели нужно открытое небо" };
-  const d = DEFS[placeId];
   if (STRUCT_IDS.has(placeId)) {
-    const plan = supportCheck(g, x, y, d.name, d.mass || 0, d.cap ?? 0, d.span ?? 0);
+    const plan = supportCheck(g, x, y, d.name, cellMass(placeId), cellCap(d), spanCells(placeId), isProp(placeId));
     if (!plan.ok) return { ok: false, why: plan.why };
     return { ok: true, why: "" };
   }
@@ -907,9 +1108,9 @@ export function canPlaceAt(g: Game, wx: number, wy: number, force?: ItemId): { o
   const nb = [idxOf(x - 1, y), idxOf(x + 1, y), idxOf(x, y - 1), idxOf(x, y + 1)];
   for (const n of nb) {
     const t = g.tiles[n];
-    if (isSolid(g, n) || t === T.LADDER || (t !== T.AIR && DEFS[t].device) || g.mount[n]) support = true;
+    if (isSolid(g, n) || isProp(t) || t === T.LADDER || t === T.LADDER_STEEL || (t !== T.AIR && DEFS[t].device) || g.mount[n]) support = true;
   }
-  if (placeId === T.LADDER) support = true;
+  if (placeId === T.LADDER || placeId === T.LADDER_STEEL) support = true;
   if (!support) return { ok: false, why: "нет опоры рядом" };
   return { ok: true, why: "" };
 }
@@ -941,7 +1142,7 @@ export function placeAt(g: Game, wx: number, wy: number, force?: ItemId): boolea
   const d = DEFS[placeId];
   let ty = y;
   if (STRUCT_IDS.has(placeId)) {
-    const plan = supportCheck(g, x, y, d.name, d.mass || 0, d.cap ?? 0, d.span ?? 0);
+    const plan = supportCheck(g, x, y, d.name, cellMass(placeId), cellCap(d), spanCells(placeId), isProp(placeId));
     if (!plan.ok) { pushMsg(g, `Нельзя поставить: ${plan.why}.`, "warn"); return false; }
     if (plan.crush.length) {
       const counts = new Map<string, number>();
@@ -953,49 +1154,74 @@ export function placeAt(g: Game, wx: number, wy: number, force?: ItemId): boolea
         breakTile(g, ci, cid === T.TREE, true);
       }
       if (counts.size)
-        pushMsg(g, `Опора не выдержала ${fmtWeight(d.mass ?? 0)} ${d.name.toLowerCase()}а — проломились: ${[...counts].map(([nm, n]) => n > 1 ? `${nm} ×${n}` : nm).join(", ")}.`, "bad");
+        pushMsg(g, `Опора не выдержала ${fmtWeight(cellMass(placeId))} ${d.name.toLowerCase()}а — проломились: ${[...counts].map(([nm, n]) => n > 1 ? `${nm} ×${n}` : nm).join(", ")}.`, "bad");
     }
     ty = plan.landY;
     if (ty !== y)
-      pushMsg(g, `${d.name} упал на ${ty - y} м и лёг ниже — опора не выдержала.`, "bad");
+      pushMsg(g, `${d.name} просел на ${(ty - y) / M2T} м и лёг ниже — опора не выдержала.`, "bad");
   }
 
-  const i = idxOf(x, ty);
-  g.tiles[i] = placeId;
-  g.hpArr[i] = DEFS[placeId].hp;
-  g.inv[item] = (g.inv[item] ?? 0) - 1;
-  const m: DeviceMeta = {};
-  if (placeId === T.WATERTANK) m.water = 45;
-  if (placeId === T.FOODCRATE) m.food = 25;
-  if (placeId === T.GENERATOR) { m.fuel = 0; m.on = false; }
-  if (placeId === T.STOVE || placeId === T.CAMPFIRE) m.on = true;
-  if (placeId === T.DOOR || placeId === T.STEELDOOR) {
-    m.open = false; m.top = idxOf(x, ty - 1);
-    g.tiles[m.top] = placeId;
-    g.hpArr[m.top] = DEFS[placeId].hp;
-    g.meta.set(m.top, { pair: i });
-    g.placed.add(m.top);
+  // габаритные устройства: заполняем прямоугольник, корень хранит состояние
+  const foot = d.foot ?? [1, 1];
+  if (foot[0] > 1 || foot[1] > 1 || d.device) {
+    const ax = x, ay = placeId === T.HATCH ? y : ty - foot[1] + 1;
+    const cells: number[] = [];
+    for (let fy = ay; fy < ay + foot[1]; fy++)
+      for (let fx = ax; fx < ax + foot[0]; fx++) cells.push(idxOf(fx, fy));
+    for (const c of cells) {
+      g.tiles[c] = placeId;
+      g.hpArr[c] = cellHp(placeId);
+      g.placed.add(c);
+      const rm = g.mount[c];
+      if (rm) removeMount(g, c, true, "all", true);
+      g.meta.set(c, c === cells[0] ? { cells } : { root: cells[0] });
+    }
+    const rootMeta = g.meta.get(cells[0])!;
+    if (placeId === T.WATERTANK) rootMeta.water = 45;
+    if (placeId === T.FOODCRATE) rootMeta.food = 25;
+    if (placeId === T.STOREFOOD) rootMeta.food = 60;
+    if (placeId === T.GENERATOR) { rootMeta.fuel = 0; rootMeta.on = false; }
+    if (placeId === T.STOVE || placeId === T.CAMPFIRE) rootMeta.on = true;
+    if (placeId === T.WINDGEN) rootMeta.on = true;
+    if (placeId === T.DOOR || placeId === T.STEELDOOR || placeId === T.HATCH) rootMeta.open = false;
+    g.inv[item] = (g.inv[item] ?? 0) - 1;
+    recomputeColumn(g, ax);
+    for (let fx = ax; fx < ax + foot[0]; fx++) recomputeColumn(g, fx);
+    g.tileVer++;
+    g.dirtySeal = true; g.dirtyPower = true;
+    g.structDirty = true;
+    g.stats.placed++;
+    if (placeId === T.FILTER) {
+      ventScan(g);
+      if (!g.vented.has(cells[0]))
+        pushMsg(g, "Фильтр установлен, но воздуховода нет — проложите линию до открытого неба, иначе он бесполезен.", "warn");
+    }
+    return true;
   }
-  if (placeId === T.HATCH) m.open = false;
-  if (DEFS[placeId].device) g.meta.set(i, m);
-  if (placeId === T.FILTER) {
-    ventScan(g);
-    if (!g.vented.has(i))
-      pushMsg(g, "Фильтр установлен, но воздуховода нет — проложите линию до открытого неба, иначе он бесполезен.", "warn");
+
+  const i2 = idxOf(x, ty);
+  g.tiles[i2] = placeId;
+  g.hpArr[i2] = cellHp(placeId);
+  g.inv[item] = (g.inv[item] ?? 0) - 1;
+  if (DEFS[placeId].device) {
+    const m: DeviceMeta = {};
+    if (placeId === T.LAMP_EM) m.on = true;
+    g.meta.set(i2, m);
   }
   // кладка в клетку с крепежом — кабель/труба/лампа демонтируются
-  if (g.mount[i]) {
-    const v = g.mount[i];
+  if (g.mount[i2]) {
+    const v = g.mount[i2];
     const names: string[] = [];
     const dev = mountDev(v);
     if (dev && dev !== T.PIPE) names.push(DEFS[dev].name.toLowerCase());
     if (mountHasWire(v)) names.push("кабель");
     if (mountHasPipe(v)) names.push("воздуховод");
-    removeMount(g, i, true, "all", true);
+    removeMount(g, i2, true, "all", true);
     pushMsg(g, `Снято перед кладкой: ${names.join(", ")}.`, "info");
   }
-  g.placed.add(i);
+  g.placed.add(i2);
   recomputeColumn(g, x);
+  g.tileVer++;
   g.dirtySeal = true; g.dirtyPower = true;
   g.structDirty = true;
   g.stats.placed++;
@@ -1007,31 +1233,31 @@ export function placeAt(g: Game, wx: number, wy: number, force?: ItemId): boolea
 // а не рядом с телом игрока (курсор должен быть в пределах досягаемости)
 export function nearestDevice(g: Game): { i: number; kind: string; d: number } | null {
   const p = g.player;
-  const wx = g.input.wx ?? p.x, wy = g.input.wy ?? p.y - 0.9;
-  if (Math.hypot(wx - p.x, wy - (p.y - 0.9)) > REACH + 1.2) return null; // курсор слишком далеко от тела
+  const wx = g.input.wx ?? p.x, wy = g.input.wy ?? p.y - 9;
+  if (Math.hypot(wx - p.x, wy - (p.y - 9)) > REACH + 12) return null; // курсор слишком далеко от тела
   const cx = Math.floor(wx), cy = Math.floor(wy);
   let best: { i: number; kind: string; d: number } | null = null;
-  for (let dy = -2; dy <= 2; dy++)
-    for (let dx = -2; dx <= 2; dx++) {
+  for (let dy = -25; dy <= 25; dy++)
+    for (let dx = -25; dx <= 25; dx++) {
       const x = cx + dx, y = cy + dy;
       if (x < 0 || y < 0 || x >= g.W || y >= g.H) continue;
       const i = idxOf(x, y);
       const dev = DEFS[g.tiles[i]].device || DEFS[mountDev(g.mount[i])]?.device;
       if (!dev) continue;
       const d = Math.hypot(x + 0.5 - wx, y + 0.5 - wy);
-      if (d < 2.2 && (!best || d < best.d)) best = { i, kind: dev, d };
+      if (d < 22 && (!best || d < best.d)) best = { i, kind: dev, d };
     }
   return best;
 }
 
 export function canSleep(g: Game): boolean {
   const p = g.player;
-  const cx = Math.floor(p.x), cy = Math.floor(p.y - 0.9);
+  const cx = Math.floor(p.x), cy = Math.floor(p.y - 9);
   let bed = false;
-  for (let dy = -3; dy <= 3; dy++) for (let dx = -4; dx <= 4; dx++)
+  for (let dy = -30; dy <= 30; dy++) for (let dx = -40; dx <= 40; dx++)
     if (tileAt(g, cx + dx, cy + dy) === T.BED) bed = true;
   if (!bed) return false;
-  for (const e of g.enemies) if (Math.hypot(e.x - p.x, e.y - p.y) < 18) return false;
+  for (const e of g.enemies) if (Math.hypot(e.x - p.x, e.y - p.y) < 180) return false;
   return true;
 }
 
@@ -1040,34 +1266,50 @@ export function interact(g: Game) {
   if (!n) return;
   const i = n.i;
   const m = g.meta.get(i);
+  const root = m?.root !== undefined ? m.root : i;
+  const rm = g.meta.get(root);
   if (n.kind === "door" || n.kind === "hatch") {
-    const bottom = m?.pair !== undefined ? m.pair : i;
-    const bm = g.meta.get(bottom);
-    if (bm) {
-      bm.open = !bm.open;
+    if (rm) {
+      rm.open = !rm.open;
       g.dirtySeal = true;
-      g.structDirty = true; // открытая дверь больше не держит то, что на ней стояло
-      pushMsg(g, bm.open ? "Открыто." : "Закрыто.", "info");
+      g.structDirty = true;
+      g.tileVer++; // фаски соседних блоков перерисовываются
+      pushMsg(g, rm.open ? "Открыто." : "Закрыто.", "info");
     }
-  } else if (n.kind === "generator" && m) {
+  } else if (n.kind === "generator" && rm) {
     if ((g.inv.fuel ?? 0) > 0) {
       g.inv.fuel!--;
-      m.fuel = (m.fuel ?? 0) + 5;
-      m.on = true;
+      rm.fuel = (rm.fuel ?? 0) + 5;
+      rm.on = true;
       g.dirtyPower = true;
-      pushMsg(g, `Генератор заправлен: запас ${m.fuel!.toFixed(1)} дн.`, "good");
+      pushMsg(g, `Генератор заправлен: запас ${rm.fuel!.toFixed(1)} дн.`, "good");
     } else {
-      m.on = !(m.on ?? false);
+      rm.on = !(rm.on ?? false);
       g.dirtyPower = true;
-      pushMsg(g, m.on ? "Генератор включён (без топлива не заработает)." : "Генератор выключен.", m.on ? "warn" : "info");
+      pushMsg(g, rm.on ? "Генератор включён (без топлива не заработает)." : "Генератор выключен.", rm.on ? "warn" : "info");
     }
-  } else if ((n.kind === "stove" || n.kind === "campfire") && m) {
-    m.on = !(m.on ?? false);
-    pushMsg(g, m.on ? "Огонь разожжён." : "Огонь потушен.", "info");
+  } else if ((n.kind === "stove" || n.kind === "campfire") && rm) {
+    rm.on = !(rm.on ?? false);
+    pushMsg(g, rm.on ? "Огонь разожжён." : "Огонь потушен.", "info");
   } else if (n.kind === "watertank") {
-    pushMsg(g, `В цистерне ${Math.floor(m?.water ?? 0)} л воды.`, "info");
+    pushMsg(g, `В цистерне ${Math.floor(rm?.water ?? 0)} л воды.`, "info");
+  } else if (n.kind === "well") {
+    const tank = findNearDevice(g, T.WATERTANK, 70);
+    if (tank !== null && (g.meta.get(tank)?.water ?? 0) < 45) {
+      const tm = g.meta.get(tank)!;
+      tm.water = Math.min(45, (tm.water ?? 0) + 10);
+      pushMsg(g, `Набрано из скважины: в цистерне ${Math.floor(tm.water ?? 0)} л.`, "good");
+    } else if (tank !== null) pushMsg(g, "Цистерна полна.", "info");
+    else pushMsg(g, "Скважина есть, а цистерны рядом нет — поставьте её в 7 м.", "warn");
   } else if (n.kind === "foodcrate") {
-    pushMsg(g, `В ящике ${Math.floor(m?.food ?? 0)} сут. запасов.`, "info");
+    pushMsg(g, `В ящике ${Math.floor(rm?.food ?? 0)} сут. запасов.`, "info");
+  } else if (n.kind === "storefood") {
+    pushMsg(g, `На стеллаже ${Math.floor(rm?.food ?? 0)} сут. запасов.`, "info");
+  } else if (n.kind === "camera") {
+    const e = g.enemies.length ? g.enemies[Math.floor(g.enemies.length / 2)] : null;
+    pushMsg(g, e
+      ? `Камера: движение в ${(Math.hypot(e.x - g.player.x, (e.y - 9) - (g.player.y - 9)) / M2T).toFixed(0)} м от вас!`
+      : "Камера: вокруг чисто.", e ? "warn" : "info");
   } else if (n.kind === "bed") {
     if (canSleep(g)) { g.sleep = true; pushMsg(g, "Засыпаем до утра…", "good"); }
     else pushMsg(g, "Не уснуть: рядом враг или кровати нет в досягаемости.", "warn");
@@ -1081,29 +1323,29 @@ export function shootOnce(g: Game): boolean {
   if (g.sel !== "shotgun") return false;
   if ((g.inv.ammo ?? 0) <= 0) { pushMsg(g, "Нет патронов! Купите в магазине (B).", "warn"); return false; }
   const p = g.player;
-  const wx = g.input.wx ?? p.x + p.facing * 3;
-  const wy = g.input.wy ?? p.y - 1;
-  const ang = Math.atan2(wy - (p.y - 1), wx - p.x);
+  const wx = g.input.wx ?? p.x + p.facing * 30;
+  const wy = g.input.wy ?? p.y - 10;
+  const ang = Math.atan2(wy - (p.y - 10), wx - p.x);
   g.inv.ammo!--;
   p.swing = 0.25;
   const dx = Math.cos(ang), dy = Math.sin(ang);
-  spawnParticles(g, p.x + dx * 0.8, p.y - 1 + dy * 0.8, 4, "spark");
+  spawnParticles(g, p.x + dx * 8, p.y - 10 + dy * 8, 4, "spark");
   let hit: Enemy | null = null;
-  let tHit = 9.6;
+  let tHit = 96;
   for (const e of g.enemies) {
-    for (let t = 0.4; t < 9.6; t += 0.2) {
-      const bx = p.x + dx * t, by = p.y - 1 + dy * t;
+    for (let t = 4; t < 96; t += 2) {
+      const bx = p.x + dx * t, by = p.y - 10 + dy * t;
       const cell = tileAt(g, Math.floor(bx), Math.floor(by));
       if (DEFS[cell].solid && cell !== T.LADDER) break;
-      if (Math.hypot(bx - e.x, by - (e.y - 0.8)) < 0.8) { if (t < tHit) { tHit = t; hit = e; } break; }
+      if (Math.hypot(bx - e.x, by - (e.y - 8)) < 8) { if (t < tHit) { tHit = t; hit = e; } break; }
     }
   }
   if (hit) {
     hit.hp -= 34;
     hit.stun = 0.35; // отброс в оглушение
-    hit.kbx = Math.cos(ang) * 8;
-    hit.vy = Math.min(hit.vy, -2);
-    spawnParticles(g, hit.x, hit.y - 0.8, 8, hit.kind === "robot" ? "spark" : "blood");
+    hit.kbx = Math.cos(ang) * 80;
+    hit.vy = Math.min(hit.vy, -20);
+    spawnParticles(g, hit.x, hit.y - 8, 8, hit.kind === "robot" ? "spark" : "blood");
     if (hit.hp <= 0) killEnemy(g, hit);
   }
   return true;
@@ -1121,6 +1363,7 @@ function killEnemy(g: Game, e: Enemy) {
 export function hurtPlayer(g: Game, dmg: number, cause: string) {
   const p = g.player;
   if (g.phase === "over") return;
+  if ((g.inv.helmet ?? 0) > 0) dmg *= 0.5; // каска
   p.hp -= dmg;
   p.hurtT = 0.4;
   g.stats.dmg += dmg;
@@ -1141,11 +1384,11 @@ function spawnEnemy(g: Game, kind: Enemy["kind"], x?: number) {
   let sx: number;
   if (x !== undefined) sx = x;
   else {
-    sx = Math.random() < 0.5 ? irnd(2, 14) : irnd(g.W - 15, g.W - 3);
-    if (Math.abs(sx - g.player.x) < 20) sx = Math.round(g.player.x + (sx < g.W / 2 ? -30 : 30));
-    sx = clamp(sx, 2, g.W - 3);
+    sx = Math.random() < 0.5 ? irnd(20, 140) : irnd(g.W - 150, g.W - 30);
+    if (Math.abs(sx - g.player.x) < 200) sx = Math.round(g.player.x + (sx < g.W / 2 ? -300 : 300));
+    sx = clamp(sx, 20, g.W - 30);
   }
-  const y = surfaceY(g, sx) - 2.6;
+  const y = surfaceY(g, sx) - 26;
   const hp = kind === "zombie" ? 45 : kind === "robot" ? 115 : 85;
   g.enemies.push({
     kind, x: sx + 0.5, y, vx: 0, vy: 0, hp, maxhp: hp,
@@ -1154,6 +1397,9 @@ function spawnEnemy(g: Game, kind: Enemy["kind"], x?: number) {
     stun: 0, kbx: 0, noLosT: 0, wanderT: 0, wanderDir: 0,
     shamble: kind === "zombie" ? rnd(0.65, 1.15) : rnd(0.9, 1.1),
   });
+  // камера заметила появление врага
+  if ([...g.meta.values()].some((mm) => mm.cells && g.tiles[mm.cells[0]] === T.CAMERA))
+    pushMsg(g, "Камера: зафиксировано движение — кто-то появился на участке.", "warn");
 }
 
 function losClear(g: Game, x0: number, y0: number, x1: number, y1: number): boolean {
@@ -1163,7 +1409,7 @@ function losClear(g: Game, x0: number, y0: number, x1: number, y1: number): bool
     const x = Math.floor(x0 + (x1 - x0) * t), y = Math.floor(y0 + (y1 - y0) * t);
     const id = tileAt(g, x, y);
     if (DEFS[id].solid && !DEFS[id].transparent) return false;
-    if (id === T.DOOR || id === T.STEELDOOR || id === T.HATCH) return false;
+    if (isFrame(id) && !doorOpen(g, idxOf(clamp(x, 0, g.W - 1), clamp(y, 0, g.H - 1)))) return false;
   }
   return true;
 }
@@ -1186,13 +1432,13 @@ function moveBody(g: Game, b: Body, dt: number, wishX: number, wantJump: boolean
     b.vy = climbVy; // лестница/плавание: движение без гравитации
   } else {
     b.vy += GRAV * (inWater ? 0.22 : 1) * dt;
-    if (inWater) b.vy = clamp(b.vy, -3, 2.2);
+    if (inWater) b.vy = clamp(b.vy, -30, 22);
   }
   b.vx = wishX;
   b.x += b.vx * dt;
   let hitWall = false, wallIdx = -1, autoJumpBlocked = false;
   if (collideBody(g, b, w, h)) {
-    // автошаг на блок высотой 1
+    // автошаг на блок высотой 1 клетку (10 см)
     const lifted: Body = { ...b, y: b.y - 1.08 };
     if (b.onGround && !collideBody(g, lifted, w, h)) {
       b.y -= 1.08;
@@ -1200,8 +1446,8 @@ function moveBody(g: Game, b: Body, dt: number, wishX: number, wantJump: boolean
       b.x -= b.vx * dt;
       hitWall = true;
       autoJumpBlocked = autoJump && b.onGround && wishX !== 0;
-      const fx = clamp(Math.floor(b.x + Math.sign(b.vx || 1) * (w + 0.1)), 0, g.W - 1);
-      wallIdx = idxOf(fx, Math.floor(b.y - 0.6));
+      const fx = clamp(Math.floor(b.x + Math.sign(b.vx || 1) * (w + 1)), 0, g.W - 1);
+      wallIdx = idxOf(fx, Math.floor(b.y - 6));
     }
   }
   b.y += b.vy * dt;
@@ -1209,56 +1455,56 @@ function moveBody(g: Game, b: Body, dt: number, wishX: number, wantJump: boolean
     if (b.vy > 0) { b.y = Math.floor(b.y); b.onGround = true; }
     else { b.y = Math.floor(b.y - h) + 1 + h; }
     b.vy = 0;
-  } else if (b.vy > 0.1) {
+  } else if (b.vy > 1) {
     b.onGround = false;
   }
   if ((wantJump && (b.onGround || coyoteJump)) || autoJumpBlocked) {
     b.vy = -JUMP_V * (inWater ? 0.55 : 1);
     b.onGround = false;
   }
-  if (b.y > g.H + 3) { b.y = 2; b.vy = 0; }
-  b.x = clamp(b.x, 1.5, g.W - 1.5);
-  b.y = clamp(b.y, 1, g.H - 0.01);
+  if (b.y > g.H + 30) { b.y = 20; b.vy = 0; }
+  b.x = clamp(b.x, 10, g.W - 10);
+  b.y = clamp(b.y, 10, g.H - 0.01);
   return { hitWall, wallIdx };
 }
 
 function enemyAI(g: Game, e: Enemy, dt: number) {
   const p = g.player;
-  const dx = p.x - e.x, dy = (p.y - 1) - (e.y - 0.9);
+  const dx = p.x - e.x, dy = (p.y - 10) - (e.y - 9);
   const dist = Math.hypot(dx, dy);
   const names: Record<string, string> = { zombie: "мертвец", robot: "машина", raider: "мародёр" };
-  const speedBase = (e.kind === "zombie" ? 1.55 : e.kind === "raider" ? 2.1 : 1.35) * e.shamble;
+  const speedBase = (e.kind === "zombie" ? 15.5 : e.kind === "raider" ? 21 : 13.5) * e.shamble;
   const daySlow = e.kind === "zombie" && daylight(g) > 0.3 ? 0.4 : 1;
   e.meleeCd -= dt; e.shootCd -= dt;
   e.stun = Math.max(0, e.stun - dt);
   e.kbx *= Math.pow(0.004, dt); // отбрасывание гаснет
 
-  const los = losClear(g, e.x, e.y - 0.9, p.x, p.y - 1);
-  if (los && dist < 16) e.noLosT = 0;
+  const los = losClear(g, e.x, e.y - 9, p.x, p.y - 10);
+  if (los && dist < 160) e.noLosT = 0;
   else e.noLosT += dt;
 
   let wish: number;
   const ranged = e.kind === "raider" || e.kind === "robot";
-  const inRange = ranged && dist < 9 && dist > 1.4;
+  const inRange = ranged && dist < 90 && dist > 14;
   if (e.stun > 0) {
     wish = e.kbx; // оглушён: только отбрасывание
   } else if (inRange && los) {
     if (e.shootCd <= 0) {
       e.shootCd = e.kind === "robot" ? 1.15 : 1.5;
       const ang = Math.atan2(dy, dx) + rnd(-0.05, 0.05);
-      g.bullets.push({ x: e.x, y: e.y - 0.9, vx: Math.cos(ang) * 26, vy: Math.sin(ang) * 26, life: 1.1, enemy: true, dmg: e.kind === "robot" ? 12 : 10 });
-      spawnParticles(g, e.x + Math.cos(ang) * 0.8, e.y - 0.9 + Math.sin(ang) * 0.8, 2, "spark");
+      g.bullets.push({ x: e.x, y: e.y - 9, vx: Math.cos(ang) * 260, vy: Math.sin(ang) * 260, life: 1.1, enemy: true, dmg: e.kind === "robot" ? 12 : 10 });
+      spawnParticles(g, e.x + Math.cos(ang) * 8, e.y - 9 + Math.sin(ang) * 8, 2, "spark");
     }
-    wish = dist > 4 ? Math.sign(dx) * speedBase * 0.5 : 0;
-  } else if (e.kind === "raider" && e.hp < e.maxhp * 0.3 && dist < 12) {
+    wish = dist > 40 ? Math.sign(dx) * speedBase * 0.5 : 0;
+  } else if (e.kind === "raider" && e.hp < e.maxhp * 0.3 && dist < 120) {
     // раненый мародёр отступает, продолжая отстреливаться
     if (los && e.shootCd <= 0) {
       e.shootCd = 1.7;
       const ang = Math.atan2(dy, dx) + rnd(-0.08, 0.08);
-      g.bullets.push({ x: e.x, y: e.y - 0.9, vx: Math.cos(ang) * 26, vy: Math.sin(ang) * 26, life: 1.1, enemy: true, dmg: 10 });
+      g.bullets.push({ x: e.x, y: e.y - 9, vx: Math.cos(ang) * 260, vy: Math.sin(ang) * 260, life: 1.1, enemy: true, dmg: 10 });
     }
     wish = -Math.sign(dx) * speedBase * 0.8;
-  } else if (e.noLosT > 5 && dist > 11) {
+  } else if (e.noLosT > 5 && dist > 110) {
     // цель потеряна из виду — не долбятся в стену, а бродят рядом
     e.wanderT -= dt;
     if (e.wanderT <= 0) {
@@ -1267,7 +1513,7 @@ function enemyAI(g: Game, e: Enemy, dt: number) {
     }
     wish = e.wanderDir * speedBase * 0.45;
   } else {
-    wish = Math.abs(dx) > 0.3 ? Math.sign(dx) * speedBase * daySlow : 0;
+    wish = Math.abs(dx) > 3 ? Math.sign(dx) * speedBase * daySlow : 0;
     // мертвецы шатаются и спотыкаются на ходу
     if (e.kind === "zombie" && wish !== 0 && Math.random() < dt * 0.1) {
       e.stun = 0.35;
@@ -1277,36 +1523,43 @@ function enemyAI(g: Game, e: Enemy, dt: number) {
 
   const wasGround = e.onGround;
   const preVy = e.vy;
-  const r = moveBody(g, e, dt, wish, false, 0.34, 1.7);
+  const r = moveBody(g, e, dt, wish, false, 3.4, 17);
   // урон от падения
-  if (e.onGround && !wasGround && preVy > 19)
-    e.hp -= (preVy - 19) * 5;
+  if (e.onGround && !wasGround && preVy > 190)
+    e.hp -= (preVy - 190) * 0.5;
   if (e.hp <= 0) { killEnemy(g, e); return; }
+  // колючая проволока под ногами
+  const footI = idxOf(clamp(Math.floor(e.x), 0, g.W - 1), clamp(Math.floor(e.y - 1), 0, g.H - 1));
+  if (g.tiles[footI] === T.BARBED && e.stun <= 0) {
+    e.hp -= 8 * dt;
+    e.stun = Math.max(e.stun, 0.1);
+    if (e.hp <= 0) { killEnemy(g, e); return; }
+  }
   // прыжок: через ступеньки и при упоре в стену
-  if (e.stun <= 0 && Math.abs(dx) > 0.4 && e.onGround && Math.random() < dt * (r.hitWall ? 4 : 1.1))
+  if (e.stun <= 0 && Math.abs(dx) > 4 && e.onGround && Math.random() < dt * (r.hitWall ? 4 : 1.1))
     e.vy = -JUMP_V * 0.92;
   e.anim += Math.abs(wish) * dt * 3;
 
   // ближняя атака
-  if (e.stun <= 0 && Math.abs(dx) < 1.25 && Math.abs(dy) < 1.7 && e.meleeCd <= 0) {
+  if (e.stun <= 0 && Math.abs(dx) < 12.5 && Math.abs(dy) < 17 && e.meleeCd <= 0) {
     e.meleeCd = 1.0;
     hurtPlayer(g, e.kind === "zombie" ? 7 : e.kind === "raider" ? 9 : 11, names[e.kind]);
   }
 
   // ломание блока перед собой: целятся в СЛАБЫЙ материал (как настоящие сапёры)
-  if (r.hitWall && e.stun <= 0 && Math.abs(dx) > 0.3) {
-    const fx = clamp(Math.floor(e.x + Math.sign(dx) * 0.7), 0, g.W - 1);
+  if (r.hitWall && e.stun <= 0 && Math.abs(dx) > 3) {
+    const fx = clamp(Math.floor(e.x + Math.sign(dx) * 7), 0, g.W - 1);
     let wi = r.wallIdx, bestCap = Infinity;
-    for (const yy of [Math.floor(e.y - 0.6), Math.floor(e.y - 1.3)]) {
+    for (const yy of [Math.floor(e.y - 6), Math.floor(e.y - 13)]) {
       const ci = idxOf(fx, clamp(yy, 0, g.H - 1));
       const cid = g.tiles[ci];
       if (cid === T.AIR || cid === T.BEDROCK || !isSolid(g, ci)) continue;
-      const c = DEFS[cid].cap ?? 0;
+      const c = cellCap(DEFS[cid]);
       if (c < bestCap) { bestCap = c; wi = ci; }
     }
     const id = g.tiles[wi];
     if (id !== T.AIR && id !== T.BEDROCK && isSolid(g, wi)) {
-      const dps = e.kind === "raider" ? 14 : e.kind === "robot" ? 10 : 7;
+      const dps = e.kind === "raider" ? 140 : e.kind === "robot" ? 100 : 70;
       g.hpArr[wi] = Math.max(0, g.hpArr[wi] - dps * dt);
       spawnParticles(g, (wi % g.W) + 0.5, Math.floor(wi / g.W) + 0.5, 1, "dust");
       if (g.hpArr[wi] <= 0) {
@@ -1317,13 +1570,13 @@ function enemyAI(g: Game, e: Enemy, dt: number) {
     }
   }
   // утопление
-  const headI = idxOf(clamp(Math.floor(e.x), 0, g.W - 1), clamp(Math.floor(e.y - 1.4), 0, g.H - 1));
+  const headI = idxOf(clamp(Math.floor(e.x), 0, g.W - 1), clamp(Math.floor(e.y - 14), 0, g.H - 1));
   if (g.water[headI]) {
     e.hp -= 3 * dt;
     if (e.hp <= 0) { killEnemy(g, e); return; }
   }
   e.despawn += dt;
-  if (e.despawn > 25 && dist > 55) {
+  if (e.despawn > 25 && dist > 550) {
     const k = g.enemies.indexOf(e);
     if (k >= 0) g.enemies.splice(k, 1);
   }
@@ -1341,12 +1594,12 @@ function playerShield(g: Game): number {
   const x = clamp(Math.floor(p.x), 0, g.W - 1);
   if (inSolid(g)) return 0; // фантом внутри породы — защиты нет
   let sum = 0;
-  for (let y = Math.floor(p.y - 1.8); y >= 0; y--) {
+  for (let y = Math.floor(p.y - 18); y >= 0; y--) {
     const i = idxOf(x, y);
-    if (isAirtight(g, i)) sum += DEFS[g.tiles[i]].shield;
+    if (isAirtight(g, i)) sum += cellShield(g.tiles[i]);
     if (isSky(g, x, y)) break;
   }
-  const depth = Math.max(0, g.surf[x] - (p.y - 0.9));
+  const depth = Math.max(0, (g.surf[x] - (p.y - 9)) / M2T); // метры
   return Math.min(0.95, sum / 9 + depth * 0.028);
 }
 
@@ -1354,11 +1607,11 @@ function sealScan(g: Game) {
   const p = g.player;
   g.roomCells.clear();
   const px = clamp(Math.floor(p.x), 0, g.W - 1);
-  const start = idxOf(px, clamp(Math.floor(p.y - 0.9), 0, g.H - 1));
+  const start = idxOf(px, clamp(Math.floor(p.y - 9), 0, g.H - 1));
   if (DEFS[g.tiles[start]].solid) { g.sealed = false; g.filterOk = false; return; }
   const seen = new Set<number>([start]);
   const q: number[] = [start];
-  let isSealed = !isSky(g, px, Math.floor(p.y - 0.9));
+  let isSealed = !isSky(g, px, Math.floor(p.y - 9));
   while (q.length) {
     const i = q.pop()!;
     g.roomCells.add(i);
@@ -1383,13 +1636,15 @@ function sealScan(g: Game) {
 function powerScan(g: Game) {
   g.powered.clear();
   const conduct = (id: number) =>
-    id === T.WIRE || id === T.GENERATOR || id === T.SOLAR || id === T.LAMP || id === T.HEATER || id === T.FILTER;
+    id === T.WIRE || id === T.GENERATOR || id === T.SOLAR || id === T.SOLAR2 || id === T.WINDGEN || id === T.LAMP || id === T.HEATER || id === T.HEATER2 || id === T.FILTER;
   const conductCell = (i: number) => conduct(g.tiles[i]) || conduct(mountDev(g.mount[i])) || mountHasWire(g.mount[i]);
   for (const [i, m] of g.meta) {
+    if (m.root !== undefined) continue; // многозачерк: источники считаем в корне
     const id = g.tiles[i];
     const isSrc =
       (id === T.GENERATOR && (m.on ?? false) && (m.fuel ?? 0) > 0) ||
-      (id === T.SOLAR && daylight(g) > 0.06);
+      ((id === T.SOLAR || id === T.SOLAR2) && daylight(g) > 0.06) ||
+      (id === T.WINDGEN && !isSkyBlockedForWind(g, i));
     if (!isSrc || g.powered.has(i)) continue;
     const q = [i];
     g.powered.add(i);
@@ -1409,12 +1664,21 @@ function powerScan(g: Game) {
   }
 }
 
+// ветряк работает только на открытом воздухе (мачта выше всего в столбце)
+function isSkyBlockedForWind(g: Game, i: number): boolean {
+  const x = i % g.W;
+  const top = i - x >= 0 ? i - x : 0;
+  void top;
+  return !isSky(g, x, Math.floor(i / g.W));
+}
+
 // ---------- вентиляция ----------
 // фильтр гонит воздух только если воздуховод (монтажный слой) ведёт от него
 // до клетки открытого неба — воздухозаборник. Трубы проходят сквозь стены.
 function ventScan(g: Game) {
   g.vented.clear();
-  for (const [i] of g.meta) {
+  for (const [i, m] of g.meta) {
+    if (m.root !== undefined) continue; // многозачерк: фильтр считаем в корне
     if (g.tiles[i] !== T.FILTER) continue;
     const seen = new Set<number>([i]);
     const q = [i];
@@ -1479,13 +1743,13 @@ function floodProgress(g: Game) {
   if (sDays < 0) { g.floodStage = "none"; g.floodLevel = -1; return; }
   if (sDays < 2.5) {
     g.floodStage = "rise";
-    g.floodLevel = Math.round(avg + 1 - 8 * (sDays / 2.5));
+    g.floodLevel = Math.round(avg + 10 - 80 * (sDays / 2.5));
   } else if (sDays < 5.5) {
     g.floodStage = "hold";
-    g.floodLevel = Math.round(avg - 7);
+    g.floodLevel = Math.round(avg - 70);
   } else if (sDays < 8.5) {
     g.floodStage = "recede";
-    g.floodLevel = Math.round(avg - 7 + ((sDays - 5.5) / 3) * 8);
+    g.floodLevel = Math.round(avg - 70 + ((sDays - 5.5) / 3) * 80);
   } else {
     g.floodStage = "done";
     g.floodLevel = -1;
@@ -1494,8 +1758,8 @@ function floodProgress(g: Game) {
 
 // ---------- метеоры / взрывы / толчки ----------
 function explode(g: Game, x: number, y: number, r: number) {
-  for (let dy = -r - 1; dy <= r + 1; dy++)
-    for (let dx = -r - 1; dx <= r + 1; dx++) {
+  for (let dy = -r - 10; dy <= r + 10; dy++)
+    for (let dx = -r - 10; dx <= r + 10; dx++) {
       const tx = Math.floor(x + dx), ty = Math.floor(y + dy);
       if (tx < 0 || ty < 0 || tx >= g.W || ty >= g.H) continue;
       const d = Math.hypot(tx + 0.5 - x, ty + 0.5 - y);
@@ -1504,21 +1768,21 @@ function explode(g: Game, x: number, y: number, r: number) {
       const id = g.tiles[i];
       if (id === T.AIR || id === T.BEDROCK) continue;
       if (d < r * 0.6) breakTile(g, i, false, true);
-      else g.hpArr[i] = Math.max(0, g.hpArr[i] - 120 * (1 - d / r));
+      else g.hpArr[i] = Math.max(0, g.hpArr[i] - 12 * (1 - d / r));
       if (g.tiles[i] !== T.AIR && g.tiles[i] !== T.BEDROCK && g.hpArr[i] <= 0)
         breakTile(g, i, false, true);
     }
   const p = g.player;
-  const pd = Math.hypot(p.x - x, p.y - 0.9 - y);
-  if (pd < r + 2.5) hurtPlayer(g, (1 - pd / (r + 2.5)) * 70, "взрыв метеорита");
+  const pd = Math.hypot(p.x - x, p.y - 9 - y);
+  if (pd < r + 25) hurtPlayer(g, (1 - pd / (r + 25)) * 70, "взрыв метеорита");
   for (const e of [...g.enemies]) {
-    const ed = Math.hypot(e.x - x, e.y - 0.9 - y);
-    if (ed < r + 2) { e.hp -= (1 - ed / (r + 2)) * 90; if (e.hp <= 0) killEnemy(g, e); }
+    const ed = Math.hypot(e.x - x, e.y - 9 - y);
+    if (ed < r + 20) { e.hp -= (1 - ed / (r + 20)) * 90; if (e.hp <= 0) killEnemy(g, e); }
   }
   g.shake = Math.max(g.shake, 0.8);
   for (let n = 0; n < 26; n++) {
-    const a = Math.random() * Math.PI * 2, sp = rnd(2, 9);
-    g.parts.push({ x, y, vx: Math.cos(a) * sp, vy: Math.sin(a) * sp - 3, life: rnd(0.4, 1.2), max: 1.2, kind: Math.random() < 0.5 ? "fire" : "smoke", size: rnd(3, 9) });
+    const a = Math.random() * Math.PI * 2, sp = rnd(20, 90);
+    g.parts.push({ x, y, vx: Math.cos(a) * sp, vy: Math.sin(a) * sp - 30, life: rnd(0.4, 1.2), max: 1.2, kind: Math.random() < 0.5 ? "fire" : "smoke", size: rnd(3, 9) });
   }
   g.dirtySeal = true; g.dirtyPower = true;
 }
@@ -1527,14 +1791,14 @@ function doQuake(g: Game) {
   const mag = rnd(4.5, 7.6);
   g.shake = Math.max(g.shake, 1.4 + (mag - 4.5) * 0.3);
   pushMsg(g, `Землетрясение! Магнитуда ${mag.toFixed(1)} — держитесь!`, "bad");
-  const n = Math.round(20 + mag * 7);
+  const n = Math.round(400 + mag * 160);
   for (let k = 0; k < n; k++) {
-    const x = irnd(2, g.W - 3);
-    const depth = Math.floor(Math.abs(rnd(0, 1) - rnd(0, 1)) * 14);
-    const y = clamp(g.surf[x] + depth, 1, g.H - 3);
+    const x = irnd(20, g.W - 30);
+    const depth = Math.floor(Math.abs(rnd(0, 1) - rnd(0, 1)) * 140);
+    const y = clamp(g.surf[x] + depth, 10, g.H - 30);
     const i = idxOf(x, y);
     if (g.tiles[i] === T.AIR || g.tiles[i] === T.BEDROCK) continue;
-    g.hpArr[i] -= mag * rnd(4, 9);
+    g.hpArr[i] -= mag * rnd(0.4, 0.9);
     if (g.hpArr[i] <= 0) {
       breakTile(g, i, false, true);
       spawnParticles(g, x + 0.5, y + 0.5, 5, "dust");
@@ -1548,17 +1812,17 @@ function updateMeteors(g: Game, dt: number) {
   g.timers.meteorT -= dt;
   if (g.timers.meteorT <= 0) {
     g.timers.meteorT = DAY_LEN / (g.disaster.meteorsPerDay * rnd(0.7, 1.3));
-    const x = clamp(g.player.x + rnd(-45, 45), 3, g.W - 4);
-    g.meteors.push({ x, y: -3, vx: rnd(-2.5, 2.5), vy: rnd(11, 15) });
+    const x = clamp(g.player.x + rnd(-450, 450), 30, g.W - 40);
+    g.meteors.push({ x, y: -30, vx: rnd(-25, 25), vy: rnd(110, 150) });
     if (g.inv.radio) pushMsg(g, "Радио: свист в небе — падает!", "radio");
   }
   for (const m of [...g.meteors]) {
     m.x += m.vx * dt; m.y += m.vy * dt;
     if (Math.random() < dt * 40)
-      g.parts.push({ x: m.x, y: m.y, vx: rnd(-1, 1), vy: rnd(-1, 0), life: 0.5, max: 0.5, kind: "fire", size: rnd(3, 6) });
+      g.parts.push({ x: m.x, y: m.y, vx: rnd(-10, 10), vy: rnd(-10, 0), life: 0.5, max: 0.5, kind: "fire", size: rnd(3, 6) });
     const cellId = tileAt(g, Math.floor(m.x), Math.floor(m.y));
-    if ((m.y > 0 && cellId !== T.AIR && cellId !== T.WATER) || m.y > g.H - 3) {
-      explode(g, m.x, m.y, 2.7);
+    if ((m.y > 0 && cellId !== T.AIR && cellId !== T.WATER) || m.y > g.H - 30) {
+      explode(g, m.x, m.y, 27);
       const k = g.meteors.indexOf(m);
       if (k >= 0) g.meteors.splice(k, 1);
     }
@@ -1569,9 +1833,9 @@ function updateMeteors(g: Game, dt: number) {
 function spawnParticles(g: Game, x: number, y: number, n: number, kind: Particle["kind"]) {
   for (let i = 0; i < n; i++) {
     const a = Math.random() * Math.PI * 2;
-    const sp = rnd(0.5, 3);
+    const sp = rnd(5, 30);
     g.parts.push({
-      x, y, vx: Math.cos(a) * sp, vy: Math.sin(a) * sp - 1,
+      x, y, vx: Math.cos(a) * sp, vy: Math.sin(a) * sp - 10,
       life: rnd(0.3, 0.9), max: 0.9, kind, size: kind === "dust" ? rnd(2, 5) : rnd(2, 4),
     });
   }
@@ -1583,12 +1847,12 @@ function updateParticles(g: Game, dt: number) {
     p.life -= dt;
     if (p.life <= 0) { g.parts.splice(g.parts.indexOf(p), 1); continue; }
     p.x += p.vx * dt; p.y += p.vy * dt;
-    if (p.kind === "smoke" || p.kind === "fire" || p.kind === "spark") p.vy -= 6 * dt;
-    if (p.kind === "dust" || p.kind === "blood") p.vy += 8 * dt;
-    if (p.kind === "ash" || p.kind === "snow") { p.vx += Math.sin(g.time * 2 + p.y) * dt * 0.6; p.vy += 1.2 * dt; }
-    if (p.kind === "rain") p.vy += 14 * dt;
-    if (p.kind === "gas") { p.vx += Math.sin(g.time + p.x) * dt; p.vy -= 0.4 * dt; }
-    if (p.kind === "bubble") p.vy -= 2.5 * dt;
+    if (p.kind === "smoke" || p.kind === "fire" || p.kind === "spark") p.vy -= 60 * dt;
+    if (p.kind === "dust" || p.kind === "blood") p.vy += 80 * dt;
+    if (p.kind === "ash" || p.kind === "snow") { p.vx += Math.sin(g.time * 2 + p.y) * dt * 6; p.vy += 12 * dt; }
+    if (p.kind === "rain") p.vy += 140 * dt;
+    if (p.kind === "gas") { p.vx += Math.sin(g.time + p.x) * dt * 10; p.vy -= 4 * dt; }
+    if (p.kind === "bubble") p.vy -= 25 * dt;
   }
 }
 
@@ -1600,28 +1864,31 @@ function spawnWeather(g: Game, dt: number) {
   const wet = g.floodStage === "rise" || g.floodStage === "hold";
   const raining = wet || (g.phase === "prep" && d.flood);
   if (raining && Math.random() < 70 * dt) {
-    g.parts.push({ x: rnd(camL, camR), y: camT - 1, vx: 2.5, vy: 0, life: 6, max: 6, kind: "rain", size: 9 });
+    g.parts.push({ x: rnd(camL, camR), y: camT - 10, vx: 25, vy: 0, life: 6, max: 6, kind: "rain", size: 9 });
   }
   if (d.ash && g.phase !== "prep" && Math.random() < 16 * dt) {
-    g.parts.push({ x: rnd(camL, camR), y: camT - 1, vx: rnd(-1, 1), vy: 0, life: 7, max: 7, kind: "ash", size: rnd(2, 3.5) });
+    g.parts.push({ x: rnd(camL, camR), y: camT - 10, vx: rnd(-10, 10), vy: 0, life: 7, max: 7, kind: "ash", size: rnd(2, 3.5) });
   }
   if (d.temp !== undefined && d.temp < -35 && !d.ash && g.phase !== "prep" && Math.random() < 16 * dt) {
-    g.parts.push({ x: rnd(camL, camR), y: camT - 1, vx: rnd(-1, 1), vy: 0, life: 7, max: 7, kind: "snow", size: rnd(2, 3.5) });
+    g.parts.push({ x: rnd(camL, camR), y: camT - 10, vx: rnd(-10, 10), vy: 0, life: 7, max: 7, kind: "snow", size: rnd(2, 3.5) });
   }
   if (d.gas && g.phase !== "prep" && Math.random() < 9 * dt) {
-    g.parts.push({ x: rnd(camL, camR), y: rnd(camT, camT + 20), vx: rnd(-0.5, 0.5), vy: rnd(-0.3, 0.3), life: 4, max: 4, kind: "gas", size: rnd(8, 18) });
+    g.parts.push({ x: rnd(camL, camR), y: rnd(camT, camT + 200), vx: rnd(-5, 5), vy: rnd(-3, 3), life: 4, max: 4, kind: "gas", size: rnd(8, 18) });
   }
 }
 
 // ---------- нужды ----------
 function findNearDevice(g: Game, tileId: number, r: number): number | null {
   const p = g.player;
-  const cx = Math.floor(p.x), cy = Math.floor(p.y - 0.9);
+  const cx = Math.floor(p.x), cy = Math.floor(p.y - 9);
   let best: number | null = null, bd = 1e9;
-  for (const [i] of g.meta) {
+  for (const [i, m] of g.meta) {
+    if (m.root !== undefined) continue; // многозачерк: считаем корень
     if (g.tiles[i] !== tileId) continue;
-    const x = i % g.W, y = Math.floor(i / g.W);
-    const d = Math.hypot(x - cx, y - cy);
+    const cells = m.cells;
+    const fx = cells ? cells[0] % g.W + (DEFS[tileId].foot?.[0] ?? 1) / 2 : (i % g.W) + 0.5;
+    const fy = cells ? Math.floor(cells[0] / g.W) + (DEFS[tileId].foot?.[1] ?? 1) / 2 : Math.floor(i / g.W) + 0.5;
+    const d = Math.hypot(fx - cx, fy - cy);
     if (d <= r && d < bd) { bd = d; best = i; }
   }
   return best;
@@ -1630,15 +1897,17 @@ function findNearDevice(g: Game, tileId: number, r: number): number | null {
 export function envTemp(g: Game): number {
   const p = g.player;
   const x = clamp(Math.floor(p.x), 0, g.W - 1);
-  const depth = inSolid(g) ? 0 : Math.max(0, g.surf[x] - (p.y - 0.9));
+  const depth = inSolid(g) ? 0 : Math.max(0, (g.surf[x] - (p.y - 9)) / M2T);
   let env = g.outTemp + depth * 0.85 + (g.sealed ? 6 : 0);
   for (const [i, m] of g.meta) {
+    if (m.root !== undefined) continue;
     const id = g.tiles[i];
-    const dx = (i % g.W) + 0.5 - p.x, dy = Math.floor(i / g.W) + 0.5 - (p.y - 0.9);
+    const dx = (i % g.W) + 0.5 - p.x, dy = Math.floor(i / g.W) + 0.5 - (p.y - 9);
     const dd = Math.hypot(dx, dy);
-    if (id === T.HEATER && g.powered.has(i) && dd < 6) env += 26 * (1 - dd / 8);
-    if (id === T.STOVE && (m.on ?? false) && dd < 7) env += 24 * (1 - dd / 9);
-    if (id === T.CAMPFIRE && (m.on ?? false) && dd < 5) env += 16 * (1 - dd / 7);
+    if (id === T.HEATER && g.powered.has(i) && dd < 60) env += 26 * (1 - dd / 80);
+    if (id === T.HEATER2 && g.powered.has(i) && dd < 100) env += 40 * (1 - dd / 120);
+    if (id === T.STOVE && (m.on ?? false) && dd < 70) env += 24 * (1 - dd / 90);
+    if (id === T.CAMPFIRE && (m.on ?? false) && dd < 50) env += 16 * (1 - dd / 70);
   }
   return env;
 }
@@ -1646,7 +1915,7 @@ export function envTemp(g: Game): number {
 // фантомная камера не имеет тела: внутри сплошной породы нет ни воздуха, ни защиты
 function inSolid(g: Game): boolean {
   const p = g.player;
-  const i = idxOf(clamp(Math.floor(p.x), 0, g.W - 1), clamp(Math.floor(p.y - 0.9), 0, g.H - 1));
+  const i = idxOf(clamp(Math.floor(p.x), 0, g.W - 1), clamp(Math.floor(p.y - 9), 0, g.H - 1));
   return DEFS[g.tiles[i]].solid;
 }
 void inSolid;
@@ -1665,18 +1934,19 @@ export const hasRouteTool = (g: Game, pipe: boolean): boolean =>
 
 // Дейкстра по клеткам. Стоимость шага: база 1; сквозь стену (сверление) +2;
 // клетка без опоры рядом +4 (провис); вдоль уже проложенной линии — 0.4.
-export function routePath(g: Game, x0: number, y0: number, x1: number, y1: number, pipe: boolean, maxCost = 240): number[] | null {
+export function routePath(g: Game, x0: number, y0: number, x1: number, y1: number, pipe: boolean, maxCost = 2400): number[] | null {
   const inB = (x: number, y: number) => x >= 0 && y >= 0 && x < g.W && y < g.H;
   if (!inB(x0, y0) || !inB(x1, y1)) return null;
   const N = g.W * g.H;
   const dist = new Float32Array(N).fill(Infinity);
   const prev = new Int32Array(N).fill(-1);
   const done = new Uint8Array(N);
-  const supported = (x: number, y: number) => {
+  const routeSupported = (x: number, y: number) => {
     for (const [dx, dy] of [[1, 0], [-1, 0], [0, 1], [0, -1]] as const) {
       const nx = x + dx, ny = y + dy;
       if (!inB(nx, ny)) continue;
-      if (isSolid(g, idxOf(nx, ny))) return true;
+      const tid = g.tiles[idxOf(nx, ny)];
+      if (isSolid(g, idxOf(nx, ny)) || PROP_IDS.has(tid)) return true;
     }
     return false;
   };
@@ -1722,10 +1992,10 @@ export function routePath(g: Game, x0: number, y0: number, x1: number, y1: numbe
       if (!inB(nx, ny)) continue;
       const ni = idxOf(nx, ny);
       if (done[ni] || !passable(ni)) continue;
-      let c = 1;
-      if (DEFS[g.tiles[ni]].solid) c += 2; // сверление сквозь стену
-      if (!supported(nx, ny) && !hasLine(ni)) c += 4; // провис без опоры
-      if (hasLine(ni)) c = 0.4; // вдоль уже проложенной линии дешевле
+      let c = 0.1;
+      if (DEFS[g.tiles[ni]].solid) c += 0.2; // сверление сквозь стену
+      if (!routeSupported(nx, ny) && !hasLine(ni)) c += 0.4; // провис без опоры
+      if (hasLine(ni)) c = 0.04; // вдоль уже проложенной линии дешевле
       const nd = d + c;
       if (nd < dist[ni] && nd <= maxCost) { dist[ni] = nd; prev[ni] = k; push(ni, nd); }
     }
@@ -1790,9 +2060,10 @@ export function confirmRoute(g: Game): boolean {
   }
   let laid = 0;
   let cut: { x: number; y: number } | null = null;
+  const perCell = price / M2T; // оплата за клетку 10 см
   for (const i of cells) {
-    if (g.money < price) { cut = { x: i % g.W, y: Math.floor(i / g.W) }; break; }
-    g.money -= price;
+    if (g.money < perCell) { cut = { x: i % g.W, y: Math.floor(i / g.W) }; break; }
+    g.money -= perCell;
     g.mount[i] |= bit;
     laid++;
     spawnParticles(g, (i % g.W) + 0.5, Math.floor(i / g.W) + 0.5, 1, "spark");
@@ -1801,12 +2072,12 @@ export function confirmRoute(g: Game): boolean {
   g.route = null;
   if (cut) {
     g.layCut = { x: cut.x, y: cut.y, t: g.time };
-    pushMsg(g, `ДЕНЬГИ КОНЧИЛИСЬ: проложено ${laid} из ${cells.length} м. Линия оборвалась на отметке — заработаете, достроите.`, "bad");
+    pushMsg(g, `ДЕНЬГИ КОНЧИЛИСЬ: проложено ${(laid / M2T).toFixed(1)} из ${(cells.length / M2T).toFixed(1)} м. Линия оборвалась на отметке — заработаете, достроите.`, "bad");
   } else {
-    const total = laid * price;
+    const total = Math.round(laid * perCell);
     pushMsg(g, pipe
-      ? `Проложено ${laid} м воздуховода — оплачено ${total.toLocaleString("ru-RU")} ₽.`
-      : `Проложено ${laid} м кабеля — оплачено ${total.toLocaleString("ru-RU")} ₽.`, "good");
+      ? `Проложено ${(laid / M2T).toFixed(1)} м воздуховода — оплачено ${total.toLocaleString("ru-RU")} ₽.`
+      : `Проложено ${(laid / M2T).toFixed(1)} м кабеля — оплачено ${total.toLocaleString("ru-RU")} ₽.`, "good");
   }
   return true;
 }
@@ -1826,22 +2097,32 @@ function needsUpdate(g: Game, dt: number) {
   p.eatCd -= dt; p.drinkCd -= dt; p.medCd -= dt;
 
   if (p.hunger < 40 && p.eatCd <= 0) {
-    const crate = findNearDevice(g, T.FOODCRATE, 7);
+    const crate = findNearDevice(g, T.FOODCRATE, 70) ?? findNearDevice(g, T.STOREFOOD, 70);
     if (crate !== null && (g.meta.get(crate)?.food ?? 0) > 0) {
       const cm = g.meta.get(crate)!;
       cm.food = (cm.food ?? 0) - 1;
       p.hunger = Math.min(100, p.hunger + 60);
       p.eatCd = 6;
       g.stats.eaten++;
+    } else if ((g.inv.ration ?? 0) > 0) {
+      g.inv.ration!--;
+      p.hunger = Math.min(100, p.hunger + 60);
+      p.eatCd = 6;
+      pushMsg(g, "Съеден сухпаёк из рюкзака.", "info");
     }
   }
   if (p.thirst < 40 && p.drinkCd <= 0) {
-    const tank = findNearDevice(g, T.WATERTANK, 7);
+    const tank = findNearDevice(g, T.WATERTANK, 70);
     if (tank !== null && (g.meta.get(tank)?.water ?? 0) > 0) {
       const tm = g.meta.get(tank)!;
       tm.water = Math.max(0, (tm.water ?? 0) - 3);
       p.thirst = Math.min(100, p.thirst + 55);
       p.drinkCd = 5;
+    } else if ((g.inv.bottle ?? 0) > 0) {
+      g.inv.bottle!--;
+      p.thirst = Math.min(100, p.thirst + 55);
+      p.drinkCd = 5;
+      pushMsg(g, "Выпита бутыль воды из рюкзака.", "info");
     }
   }
   if (p.medCd <= 0 && (p.hp < 45 || p.sick) && (g.inv.medkit ?? 0) > 0) {
@@ -1852,10 +2133,12 @@ function needsUpdate(g: Game, dt: number) {
     pushMsg(g, "Аптечка использована.", "good");
   }
 
-  // дыхание: игрок под водой выдыхает запас воздуха за ~9 секунд
-  const headI = idxOf(clamp(Math.floor(p.x), 0, g.W - 1), clamp(Math.floor(p.y - 1.5), 0, g.H - 1));
+  // дыхание: игрок под водой выдыхает запас воздуха за ~9 секунд;
+  // рядом баллон воздуха — расход в 5 раз медленнее
+  const headI = idxOf(clamp(Math.floor(p.x), 0, g.W - 1), clamp(Math.floor(p.y - 15), 0, g.H - 1));
   if (g.water[headI]) {
-    p.breath = Math.max(0, p.breath - dt / 9);
+    const tankNear = findNearDevice(g, T.AIRTANK, 50) !== null;
+    p.breath = Math.max(0, p.breath - dt / (tankNear ? 45 : 9));
     if (p.breath <= 0) { p.hp -= 12 * dt; g.lastHurt = "утонул"; }
   } else {
     p.breath = Math.min(1, p.breath + dt * 0.35);
@@ -1873,15 +2156,17 @@ function needsUpdate(g: Game, dt: number) {
   g.radLevel = radNow;
   if (radNow > 0) {
     const shield = playerShield(g);
+    const iod = (g.inv.iodine ?? 0) > 0 ? 0.6 : 1;
     const mul = g.sealed ? (g.filterOk ? 0.02 : 0.35) : 1;
-    p.dose = Math.min(100, p.dose + radNow * (1 - shield) * mul * dayF);
+    p.dose = Math.min(100, p.dose + radNow * (1 - shield) * mul * iod * dayF);
     if (p.dose >= 100) { die(g, "лучевая болезнь"); return; }
   }
 
   // токсичный газ
   if (d.gas && sDays >= 0) {
-    if (!g.sealed) hurtPlayer(g, 5.5 * dt * (g.filterOk ? 0.2 : 1), "отравление газом");
-    else if (!g.filterOk) hurtPlayer(g, 0.8 * dt, "отравление газом");
+    const gm = (g.inv.gasmask ?? 0) > 0 ? 0.3 : 1;
+    if (!g.sealed) hurtPlayer(g, 5.5 * dt * (g.filterOk ? 0.2 : 1) * gm, "отравление газом");
+    else if (!g.filterOk) hurtPlayer(g, 0.8 * dt * gm, "отравление газом");
     if (g.phase === "over") return;
   }
 
@@ -1980,7 +2265,9 @@ export function frameUpdate(g: Game, dtReal: number, speed: number) {
   g.timers.netT -= dt;
   if (g.timers.netT <= 0 || g.dirtyPower) { powerScan(g); ventScan(g); g.timers.netT = 1; g.dirtyPower = false; }
   if (g.dirtySeal) { sealScan(g); g.dirtySeal = false; }
-  if (g.structDirty && !g.collapsing) { structPass(g); g.structDirty = false; }
+  // глобальный расчёт конструкции — не чаще раза в 0.4 с (мир 2 млн клеток)
+  g.structT -= dt;
+  if (g.structDirty && !g.collapsing && g.structT <= 0) { structPass(g); g.structDirty = false; g.structT = 0.4; }
   g.timers.waterT -= dt;
   if (g.timers.waterT <= 0) {
     g.timers.waterT = 0.45;
@@ -1991,7 +2278,7 @@ export function frameUpdate(g: Game, dtReal: number, speed: number) {
   // сон
   if (g.sleep) {
     const morning = g.tod >= 0.29 && g.tod < 0.32;
-    const danger = g.enemies.some((e) => Math.hypot(e.x - p.x, e.y - p.y) < 18);
+    const danger = g.enemies.some((e) => Math.hypot(e.x - p.x, e.y - p.y) < 180);
     if (morning || danger) {
       g.sleep = false;
       pushMsg(g, danger ? "Вы проснулись: рядом опасность!" : "Доброе утро.", danger ? "warn" : "good");
@@ -2000,6 +2287,7 @@ export function frameUpdate(g: Game, dtReal: number, speed: number) {
 
   // генераторы и печи
   for (const [i, m] of g.meta) {
+    if (m.root !== undefined) continue; // многозачерк: состояние в корне
     const id = g.tiles[i];
     if (id === T.GENERATOR && (m.on ?? false)) {
       if ((m.fuel ?? 0) > 0) {
@@ -2032,14 +2320,14 @@ function updateCam(g: Game, dt: number) {
   const p = g.player;
   const halfW = g.input.cw / 2 / (TILE * g.cam.z);
   const halfH = g.input.ch / 2 / (TILE * g.cam.z);
-  const minX = Math.min(halfW - 2, g.W / 2);
-  const maxX = Math.max(g.W - halfW + 2, g.W / 2);
-  const minY = Math.min(halfH - 6, g.H / 2);
-  const maxY = Math.max(g.H - halfH + 2, g.H / 2);
+  const minX = Math.min(halfW - 20, g.W / 2);
+  const maxX = Math.max(g.W - halfW + 20, g.W / 2);
+  const minY = Math.min(halfH - 60, g.H / 2);
+  const maxY = Math.max(g.H - halfH + 20, g.H / 2);
   // камера плавно следует за игроком
   const k = clamp(dt * 6, 0, 1);
   g.cam.x = clamp(g.cam.x + (p.x - g.cam.x) * k, minX, maxX);
-  g.cam.y = clamp(g.cam.y + (p.y - 0.9 - g.cam.y) * k, minY, maxY);
+  g.cam.y = clamp(g.cam.y + (p.y - 9 - g.cam.y) * k, minY, maxY);
 }
 
 function stepPhysics(g: Game, dt: number) {
@@ -2060,11 +2348,11 @@ function stepPhysics(g: Game, dt: number) {
   g.outTemp += (tTarget - g.outTemp) * (dt / (1.2 * DAY_LEN));
 
   // игрок вернулся: полноценная физика тела — ходьба, прыжок, лестницы, плавание
-  const midI = idxOf(clamp(Math.floor(p.x), 0, g.W - 1), clamp(Math.floor(p.y - 0.9), 0, g.H - 1));
+  const midI = idxOf(clamp(Math.floor(p.x), 0, g.W - 1), clamp(Math.floor(p.y - 9), 0, g.H - 1));
   const inWater = g.water[midI] === 1;
-  const onLadder =
-    tileAt(g, Math.floor(p.x), Math.floor(p.y - 0.5)) === T.LADDER ||
-    tileAt(g, Math.floor(p.x), Math.floor(p.y - 1.3)) === T.LADDER;
+  const bodyId1 = tileAt(g, Math.floor(p.x), Math.floor(p.y - 5));
+  const bodyId2 = tileAt(g, Math.floor(p.x), Math.floor(p.y - 13));
+  const onLadder = bodyId1 === T.LADDER || bodyId1 === T.LADDER_STEEL || bodyId2 === T.LADDER || bodyId2 === T.LADDER_STEEL;
   let wish = 0;
   if (inp.l) wish -= WALK_V;
   if (inp.r) wish += WALK_V;
@@ -2072,7 +2360,7 @@ function stepPhysics(g: Game, dt: number) {
   const climbVy = onLadder
     ? (inp.u ? -CLIMB_V : inp.d ? CLIMB_V : 0)
     : inWater
-      ? (inp.u ? -2.8 : inp.d ? 2.8 : null)
+      ? (inp.u ? -28 : inp.d ? 28 : null)
       : null;
   const jumpPressed = inp.u && !inp.uPrev;
   if (jumpPressed) inp.jumpBuffer = 0.14;
@@ -2081,29 +2369,41 @@ function stepPhysics(g: Game, dt: number) {
   inp.jumpCoyote = p.onGround ? 0.12 : Math.max(0, inp.jumpCoyote - dt);
   const wantJump = inp.jumpBuffer > 0 && climbVy === null;
   // урон от падения отключён (по решению геймдизайна)
-  moveBody(g, p, dt, wish, wantJump, 0.36, 1.7, climbVy, inp.jumpCoyote > 0, g.autoJump);
+  moveBody(g, p, dt, wish, wantJump, 3.6, 17, climbVy, inp.jumpCoyote > 0, g.autoJump);
   if (wantJump && p.vy < 0) {
     inp.jumpBuffer = 0;
     inp.jumpCoyote = 0;
   }
   if (wish !== 0) p.facing = Math.sign(wish);
   p.vx = wish;
-  p.anim += Math.abs(wish) * dt * 1.4;
+  p.anim += Math.abs(wish) * dt * 0.14;
   p.hurtT = Math.max(0, p.hurtT - dt);
   p.swing = Math.max(0, p.swing - dt);
+  // колючая проволока — и для игрока тоже
+  {
+    const footI = idxOf(clamp(Math.floor(p.x), 0, g.W - 1), clamp(Math.floor(p.y - 1), 0, g.H - 1));
+    if (g.tiles[footI] === T.BARBED) hurtPlayer(g, 2.5 * dt, "колючая проволока");
+  }
 
-  // копание — курсором; в ЭЛ/ТРУБ обновляем предпросмотр маршрута
+  // копание — курсором; с клетками 10 см за кадр обрабатываем столько, сколько успеет dt
   if (inp.mouseDown && (g.mode === "dig" || (g.mode === "build" && g.sel !== "shotgun" && !ITEMS[g.sel as ItemId]?.place))) {
-    startDig(g, inp.wx ?? 0, inp.wy ?? 0);
-    if (g.dig && g.dig.need < 1e8) {
-      g.dig.t += dt;
+    let budget = dt;
+    let guard = 0;
+    while (budget > 0 && guard < 200) {
+      guard++;
+      startDig(g, inp.wx ?? 0, inp.wy ?? 0);
+      if (!g.dig || g.dig.need >= 1e8) break;
       p.swing = 0.2;
       if (Math.random() < dt * 6)
         spawnParticles(g, (g.dig.idx % g.W) + 0.5, Math.floor(g.dig.idx / g.W) + 0.5, 1, "dust");
-      if (g.dig.t >= g.dig.need) {
+      if (g.dig.t + budget >= g.dig.need) {
+        budget -= Math.max(0, g.dig.need - g.dig.t);
         if (g.dig.mount) removeMount(g, g.dig.idx, true, g.dig.mountPipe ? "pipe" : g.dig.mountWire ? "wire" : "dev");
         else breakTile(g, g.dig.idx, true);
         g.dig = null;
+      } else {
+        g.dig.t += budget;
+        budget = 0;
       }
     }
   } else g.dig = null;
@@ -2117,7 +2417,7 @@ function stepPhysics(g: Game, dt: number) {
     const id = tileAt(g, Math.floor(b.x), Math.floor(b.y));
     if (DEFS[id].solid && id !== T.LADDER) { g.bullets.splice(g.bullets.indexOf(b), 1); continue; }
     if (b.enemy) {
-      if (Math.hypot(b.x - p.x, b.y - (p.y - 1)) < 0.5) {
+      if (Math.hypot(b.x - p.x, b.y - (p.y - 10)) < 5) {
         hurtPlayer(g, b.dmg, "перестрелка");
         g.bullets.splice(g.bullets.indexOf(b), 1);
         continue;
@@ -2125,9 +2425,9 @@ function stepPhysics(g: Game, dt: number) {
     } else {
       let done = false;
       for (const e of g.enemies) {
-        if (Math.hypot(b.x - e.x, b.y - (e.y - 0.8)) < 0.6) {
+        if (Math.hypot(b.x - e.x, b.y - (e.y - 8)) < 6) {
           e.hp -= b.dmg;
-          spawnParticles(g, e.x, e.y - 0.8, 4, "blood");
+          spawnParticles(g, e.x, e.y - 8, 4, "blood");
           if (e.hp <= 0) killEnemy(g, e);
           g.bullets.splice(g.bullets.indexOf(b), 1);
           done = true;
@@ -2186,44 +2486,53 @@ function spawnSquad(g: Game) {
   const d = g.disaster;
   if (!d.raidersEvery) return;
   const size = Math.min(6, 3 + Math.floor((g.day - PREP_DAYS) * 0.3));
-  const side = Math.random() < 0.5 ? irnd(3, 12) : irnd(g.W - 13, g.W - 4);
+  const side = Math.random() < 0.5 ? irnd(30, 120) : irnd(g.W - 130, g.W - 40);
   for (let k = 0; k < size; k++)
-    spawnEnemy(g, "raider", clamp(side + irnd(-3, 3), 2, g.W - 3));
+    spawnEnemy(g, "raider", clamp(side + irnd(-30, 30), 20, g.W - 30));
   pushMsg(g, "Отряд мародёров приближается!", "bad");
 }
 
 // отладочная установка тайла (используется тестами и дев-хуком)
 export function placeDev(g: Game, x: number, y: number, id: number): void {
   if (x < 0 || y < 0 || x >= g.W || y >= g.H) return;
-  const i = idxOf(x, y);
-  g.tiles[i] = id;
-  g.hpArr[i] = DEFS[id].hp;
-  g.mount[i] = 0;
-  if (id === T.AIR) { g.meta.delete(i); g.water[i] = 0; }
-  const m: DeviceMeta = {};
-  if (id === T.WATERTANK) m.water = 45;
-  if (id === T.FOODCRATE) m.food = 25;
-  if (id === T.GENERATOR) { m.fuel = 10; m.on = true; }
-  if (id === T.STOVE || id === T.CAMPFIRE) m.on = true;
-  if ((id === T.DOOR || id === T.STEELDOOR) && y > 0) {
-    m.open = false; m.top = idxOf(x, y - 1);
-    g.tiles[m.top] = id;
-    g.hpArr[m.top] = DEFS[id].hp;
-    g.meta.set(m.top, { pair: i });
-    g.placed.add(m.top);
+  const d = DEFS[id];
+  const foot = d?.foot ?? [1, 1];
+  const ax = x, ay = id === T.HATCH ? y : y - foot[1] + 1;
+  const cells: number[] = [];
+  for (let fy = ay; fy < ay + foot[1]; fy++)
+    for (let fx = ax; fx < ax + foot[0]; fx++) {
+      if (fx < 0 || fy < 0 || fx >= g.W || fy >= g.H) continue;
+      cells.push(idxOf(fx, fy));
+    }
+  for (const c of cells) {
+    g.tiles[c] = id;
+    g.hpArr[c] = cellHp(id);
+    g.mount[c] = 0;
+    g.placed.add(c);
+    g.meta.set(c, c === cells[0] ? { cells } : { root: cells[0] });
+    if (id === T.AIR) { g.meta.delete(c); g.water[c] = 0; }
   }
-  if (id === T.HATCH) m.open = false;
-  if (DEFS[id].device) g.meta.set(i, m);
-  g.placed.add(i);
-  recomputeColumn(g, x);
+  const rm = g.meta.get(cells[0]);
+  if (rm) {
+    if (id === T.WATERTANK) rm.water = 45;
+    if (id === T.FOODCRATE) rm.food = 25;
+    if (id === T.STOREFOOD) rm.food = 60;
+    if (id === T.GENERATOR) { rm.fuel = 10; rm.on = true; }
+    if (id === T.STOVE || id === T.CAMPFIRE) rm.on = true;
+    if (id === T.WINDGEN) rm.on = true;
+    if (id === T.DOOR || id === T.STEELDOOR || id === T.HATCH) rm.open = false;
+  }
+  for (let fx = ax; fx < ax + foot[0]; fx++) recomputeColumn(g, fx);
+  g.tileVer++;
   g.dirtySeal = true; g.dirtyPower = true;
 }
 
 // ---------- данные для HUD ----------
 export function stockTotals(g: Game): { food: number; water: number } {
   let food = 0, water = 0;
-  for (const [i] of g.meta) {
-    if (g.tiles[i] === T.FOODCRATE) food += g.meta.get(i)?.food ?? 0;
+  for (const [i, m] of g.meta) {
+    if (m.root !== undefined) continue;
+    if (g.tiles[i] === T.FOODCRATE || g.tiles[i] === T.STOREFOOD) food += g.meta.get(i)?.food ?? 0;
     if (g.tiles[i] === T.WATERTANK) water += g.meta.get(i)?.water ?? 0;
   }
   return { food, water };

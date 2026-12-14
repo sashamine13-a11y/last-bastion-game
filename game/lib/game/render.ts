@@ -5,7 +5,7 @@ import { DEFS, ITEMS, T, TILE } from "./data";
 import type { Game } from "./engine";
 import { cancelRoute, clamp, daylight, isSolid, doorOpen, loadProbe, mountDevOf, mountHasWireOf, mountHasPipeOf, routeNewCells, routePrice, REACH, stressOf } from "./engine";
 
-const POWER_TILES = new Set<number>([T.WIRE, T.GENERATOR, T.SOLAR, T.LAMP, T.HEATER, T.FILTER]);
+const POWER_TILES = new Set<number>([T.WIRE, T.GENERATOR, T.SOLAR, T.SOLAR2, T.WINDGEN, T.LAMP, T.HEATER, T.HEATER2, T.FILTER, T.FLOODLIGHT]);
 
 // ---------- спрайты блоков ----------
 const sprites = new Map<number, HTMLCanvasElement[]>();
@@ -140,6 +140,101 @@ function drawSprite(id: number, v: number): HTMLCanvasElement {
       ctx.stroke();
       break;
     }
+    case T.LADDER_STEEL: {
+      ctx.strokeStyle = "#78909c"; ctx.lineWidth = 2.5;
+      ctx.beginPath();
+      ctx.moveTo(5, 0); ctx.lineTo(5, S);
+      ctx.moveTo(S - 5, 0); ctx.lineTo(S - 5, S);
+      for (let y = 3; y < S; y += 6) { ctx.moveTo(5, y); ctx.lineTo(S - 5, y); }
+      ctx.stroke();
+      ctx.fillStyle = "#b0bec5"; ctx.fillRect(2, 2, 6, 2); ctx.fillRect(S - 8, 2, 6, 2);
+      break;
+    }
+    case T.PROP_WOOD: {
+      ctx.fillStyle = "#8a6238";
+      ctx.fillRect(S / 2 - 3.5, 0, 7, S);
+      ctx.fillStyle = "#6e4d26";
+      ctx.fillRect(S / 2 - 3.5, 0, 2, S);
+      ctx.fillStyle = "#5e4326";
+      ctx.fillRect(S / 2 - 7, 1, 14, 3); // верхний упор
+      ctx.fillRect(S / 2 - 7, S - 4, 14, 3); // нижний упор
+      ctx.strokeStyle = "#4a3218";
+      ctx.beginPath(); ctx.moveTo(S / 2 - 2, 6); ctx.lineTo(S / 2 - 2, S - 6); ctx.stroke();
+      break;
+    }
+    case T.PROP_STEEL: {
+      ctx.fillStyle = "#90a4ae";
+      ctx.fillRect(S / 2 - 4, 0, 8, S * 0.55); // внешняя труба
+      ctx.fillStyle = "#b0bec5";
+      ctx.fillRect(S / 2 - 2.5, S * 0.5, 5, S * 0.5); // выдвинутая внутренняя
+      ctx.fillStyle = "#546e7a";
+      ctx.fillRect(S / 2 - 7, 0, 14, 3); // пята сверху
+      ctx.fillRect(S / 2 - 7, S - 3, 14, 3); // пята снизу
+      ctx.fillStyle = "#37474f";
+      ctx.fillRect(S / 2 - 4, S * 0.42, 8, 2.5); // замок-скоба
+      ctx.fillStyle = "#ffca28";
+      ctx.fillRect(S / 2 + 2, S * 0.42, 3, 2.5); // ручка
+      break;
+    }
+    case T.SANDBAG: {
+      ctx.fillStyle = "#a1887f"; ctx.fillRect(0, 0, S, S);
+      ctx.fillStyle = "#8d6e63";
+      ctx.fillRect(0, 2, S, 5); ctx.fillRect(0, 10, S, 5); ctx.fillRect(0, 18, S, 5);
+      ctx.fillStyle = "#6d4c41";
+      ctx.fillRect(0, 7, S, 1.5); ctx.fillRect(0, 15, S, 1.5);
+      noiseSpeckles(ctx, ["#795548", "#a1887f"], 10, v * 100 + id, S);
+      break;
+    }
+    case T.SAND:
+      ctx.fillStyle = "#d7b877"; ctx.fillRect(0, 0, S, S);
+      noiseSpeckles(ctx, ["#c9a75f", "#e3c98c", "#bfa057"], 28, v * 100 + id, S);
+      break;
+    case T.PROFLIST: {
+      ctx.fillStyle = "#78909c"; ctx.fillRect(0, 0, S, S);
+      ctx.fillStyle = "#90a4ae";
+      for (let x = 1; x < S; x += 5) ctx.fillRect(x, 0, 3, S);
+      ctx.fillStyle = "#546e7a";
+      for (let x = 4; x < S; x += 5) ctx.fillRect(x, 0, 1.5, S);
+      break;
+    }
+    case T.INSUL: {
+      ctx.fillStyle = "#c8b273"; ctx.fillRect(0, 0, S, S);
+      ctx.strokeStyle = "#a8905a"; ctx.lineWidth = 1;
+      for (let k = -S; k < S * 2; k += 4) {
+        ctx.beginPath(); ctx.moveTo(k, 0); ctx.lineTo(k - S, S); ctx.stroke();
+      }
+      break;
+    }
+    case T.MESH: {
+      ctx.strokeStyle = "#9e9e9e"; ctx.lineWidth = 1.2;
+      ctx.beginPath();
+      for (let x = 0; x <= S; x += 5) { ctx.moveTo(x, 0); ctx.lineTo(x + S / 2, S); }
+      for (let x = -S / 2; x <= S; x += 5) { ctx.moveTo(x, 0); ctx.lineTo(x + S / 2, S); }
+      ctx.stroke();
+      break;
+    }
+    case T.BARBED: {
+      ctx.strokeStyle = "#8d8d8d"; ctx.lineWidth = 1.5;
+      ctx.beginPath();
+      ctx.moveTo(0, 8); ctx.quadraticCurveTo(S / 2, 16, S, 8);
+      ctx.moveTo(0, 18); ctx.quadraticCurveTo(S / 2, 10, S, 18);
+      ctx.stroke();
+      ctx.fillStyle = "#c0c0c0";
+      for (const [bx, by] of [[6, 13], [13, 10], [19, 13], [9, 15], [16, 16]] as const) {
+        ctx.beginPath(); ctx.moveTo(bx - 2, by + 2); ctx.lineTo(bx + 2, by - 2); ctx.stroke();
+      }
+      break;
+    }
+    case T.SHEET: {
+      ctx.fillStyle = "#4a5a68"; ctx.fillRect(0, 0, S, S);
+      ctx.fillStyle = "#5d7180";
+      ctx.fillRect(1, 1, S - 2, 4);
+      ctx.fillRect(1, S / 2, S - 2, 3);
+      ctx.fillStyle = "#37474f";
+      ctx.fillRect(3, 6, 3, 3); ctx.fillRect(S - 6, 6, 3, 3);
+      ctx.fillRect(3, S / 2 + 4, 3, 3); ctx.fillRect(S - 6, S / 2 + 4, 3, 3);
+      break;
+    }
     case T.TREE:
       ctx.fillStyle = "#5e4326"; ctx.fillRect(6, 0, S - 12, S);
       ctx.fillStyle = "#6e5130"; ctx.fillRect(8, 0, 3, S);
@@ -182,6 +277,68 @@ export function sprite(id: number, x: number, y: number): HTMLCanvasElement {
   return arr[v];
 }
 
+// ---------- кэш чанков местности ----------
+// Мир большой (2000×1000 клеток по 14 px): рисовать 60 тыс. спрайтов за кадр
+// невозможно. Местность (фон пещер + спрайты + фаски) печётся в чанки 32×32
+// клеток и блится целиком; чанк перестраивается только при изменении мира
+// (счётчик tileVer). Устройства/вода/трещины/свет — динамический слой.
+const CHUNK = 32;
+const chunkCache = new Map<string, { ver: number; canvas: HTMLCanvasElement }>();
+const CHUNK_CAP = 130;
+
+function renderChunk(g: Game, cx: number, cy: number): HTMLCanvasElement {
+  const [canvas, cctx] = makeCanvas(CHUNK * TILE, CHUNK * TILE);
+  const x0c = cx * CHUNK, y0c = cy * CHUNK;
+  // фон пещер (по колонкам)
+  for (let x = 0; x < CHUNK; x++) {
+    const wx = x0c + x;
+    if (wx >= g.W) break;
+    const top = g.topO[wx];
+    if (top < g.H) {
+      const from = Math.max(top, y0c), to = Math.min(g.H, y0c + CHUNK);
+      if (to > from) {
+        cctx.fillStyle = "#14100c";
+        cctx.fillRect(x * TILE, (from - y0c) * TILE, TILE + 0.5, (to - from) * TILE);
+      }
+    }
+  }
+  // блоки + фаски
+  for (let y = 0; y < CHUNK; y++)
+    for (let x = 0; x < CHUNK; x++) {
+      const wx = x0c + x, wy = y0c + y;
+      if (wx >= g.W || wy >= g.H) break;
+      const id = g.tiles[wy * g.W + wx];
+      if (id === T.AIR || id === T.WATER || id === T.WIRE || DEFS[id].device) continue;
+      cctx.drawImage(sprite(id, wx, wy), x * TILE, y * TILE);
+      drawEdges(cctx, g, id, wx, wy);
+    }
+  return canvas;
+}
+
+function blitChunks(ctx: CanvasRenderingContext2D, g: Game, x0: number, y0: number, x1: number, y1: number) {
+  const cx0 = Math.max(0, Math.floor(x0 / CHUNK)), cy0 = Math.max(0, Math.floor(y0 / CHUNK));
+  const cx1 = Math.floor(x1 / CHUNK), cy1 = Math.floor(y1 / CHUNK);
+  const ver = g.tileVer;
+  for (let cy = cy0; cy <= cy1; cy++)
+    for (let cx = cx0; cx <= cx1; cx++) {
+      const key = cx + "," + cy;
+      let entry = chunkCache.get(key);
+      if (!entry || entry.ver !== ver) {
+        entry = { ver, canvas: renderChunk(g, cx, cy) };
+        chunkCache.delete(key);
+        chunkCache.set(key, entry);
+        while (chunkCache.size > CHUNK_CAP) {
+          const oldest = chunkCache.keys().next().value as string;
+          chunkCache.delete(oldest);
+        }
+      } else {
+        chunkCache.delete(key);
+        chunkCache.set(key, entry); // освежаем LRU
+      }
+      ctx.drawImage(entry.canvas, cx * CHUNK * TILE, cy * CHUNK * TILE);
+    }
+}
+
 // ---------- звёзды и облака ----------
 interface Star { x: number; y: number; s: number; }
 let stars: Star[] | null = null;
@@ -205,106 +362,161 @@ function getClouds(): Cloud[] {
 }
 
 // ---------- устройство-рисовалки ----------
-function drawDevice(ctx: CanvasRenderingContext2D, g: Game, id: number, x: number, y: number, i: number, powered: boolean, time: number) {
+// Многоклеточные устройства рисуются целиком от корневой клетки.
+// Дизайн-единица DUC = 18 «дизайн-пикселей» на клетку; w,h — габарит в клетках.
+const DUC = 18;
+function drawDevice(ctx: CanvasRenderingContext2D, g: Game, id: number, x: number, y: number, i: number, powered: boolean, time: number, w = 1, h = 1) {
   const m = g.meta.get(i);
   const px = x * TILE, py = y * TILE;
-  // устройства рисуются в «дизайн-размере» 18 px и масштабируются под текущую сетку
-  const SS = TILE / 18;
+  const SS = TILE / DUC;
   ctx.save();
   ctx.translate(px, py);
   ctx.scale(SS, SS);
   ctx.translate(-px, -py);
-  {
-    // внутри блока TILE — дизайн-размер 18 (пиксельные константы рисовалок писались под него)
-    const TILE = 18;
-    switch (id) {
+  const W = w * DUC, H = h * DUC; // дизайн-габарит устройства
+  switch (id) {
     case T.DOOR: {
       const open = doorOpen(g, i);
-      const steel = false;
       if (open) {
-        ctx.fillStyle = steel ? "#8fa2b5" : "#9c7443";
-        ctx.fillRect(px + 1, py, 6, TILE);
-        ctx.strokeStyle = "rgba(0,0,0,0.4)"; ctx.strokeRect(px + 1, py, 6, TILE);
+        ctx.fillStyle = "#9c7443";
+        ctx.fillRect(2, 0, 7, H);
+        ctx.strokeStyle = "rgba(0,0,0,0.4)"; ctx.strokeRect(2, 0, 7, H);
       } else {
-        ctx.fillStyle = steel ? "#8fa2b5" : "#9c7443";
-        ctx.fillRect(px + 2, py, TILE - 6, TILE);
-        ctx.strokeStyle = steel ? "#54677a" : "#6e4d26";
-        ctx.strokeRect(px + 2, py, TILE - 6, TILE);
-        ctx.fillStyle = steel ? "#5d7083" : "#7a5636";
-        for (let k = 1; k < 3; k++) ctx.fillRect(px + 3, py + (k * TILE) / 3, TILE - 8, 2);
+        ctx.fillStyle = "#9c7443";
+        ctx.fillRect(2, 0, W - 4, H);
+        ctx.strokeStyle = "#6e4d26"; ctx.strokeRect(2, 0, W - 4, H);
+        ctx.fillStyle = "#7a5636";
+        for (let k = 1; k < Math.max(2, Math.round(H / 14)); k++) ctx.fillRect(3, (k * H) / Math.max(2, Math.round(H / 14)), W - 8, 2);
         ctx.fillStyle = "#2e3440";
-        ctx.beginPath(); ctx.arc(px + TILE - 9, py + TILE / 2, 2.4, 0, Math.PI * 2); ctx.fill();
+        ctx.beginPath(); ctx.arc(W - 10, H * 0.52, 3.2, 0, Math.PI * 2); ctx.fill();
       }
       break;
     }
     case T.STEELDOOR: {
       const open = doorOpen(g, i);
       if (open) {
-        ctx.fillStyle = "#8fa2b5"; ctx.fillRect(px + 1, py, 6, TILE);
-        ctx.strokeStyle = "rgba(0,0,0,0.4)"; ctx.strokeRect(px + 1, py, 6, TILE);
+        ctx.fillStyle = "#8fa2b5";
+        ctx.fillRect(2, 0, 7, H);
+        ctx.strokeStyle = "rgba(0,0,0,0.4)"; ctx.strokeRect(2, 0, 7, H);
       } else {
-        ctx.fillStyle = "#8fa2b5"; ctx.fillRect(px + 1, py, TILE - 4, TILE);
-        ctx.strokeStyle = "#54677a";
-        ctx.strokeRect(px + 1, py, TILE - 4, TILE);
-        ctx.beginPath(); ctx.moveTo(px + 2, py + 3); ctx.lineTo(px + TILE - 4, py + TILE - 3);
-        ctx.moveTo(px + TILE - 4, py + 3); ctx.lineTo(px + 2, py + TILE - 3); ctx.stroke();
+        ctx.fillStyle = "#8fa2b5"; ctx.fillRect(2, 0, W - 4, H);
+        ctx.strokeStyle = "#54677a"; ctx.strokeRect(2, 0, W - 4, H);
+        ctx.beginPath();
+        ctx.moveTo(4, 4); ctx.lineTo(W - 6, H - 4);
+        ctx.moveTo(W - 6, 4); ctx.lineTo(4, H - 4);
+        ctx.stroke();
         ctx.fillStyle = "#2e3440";
-        ctx.beginPath(); ctx.arc(px + TILE - 8, py + TILE / 2, 2.6, 0, Math.PI * 2); ctx.fill();
+        ctx.beginPath(); ctx.arc(W - 10, H * 0.52, 3.5, 0, Math.PI * 2); ctx.fill();
       }
       break;
     }
     case T.HATCH: {
       const open = doorOpen(g, i);
-      ctx.fillStyle = open ? "rgba(143,162,181,0.35)" : "#6c7684";
-      ctx.fillRect(px + 1, py + 1, TILE - 2, TILE - 2);
       if (!open) {
-        ctx.strokeStyle = "#3c434e"; ctx.strokeRect(px + 1, py + 1, TILE - 2, TILE - 2);
-        ctx.beginPath(); ctx.arc(px + TILE / 2, py + TILE / 2, 6, 0, Math.PI * 2); ctx.stroke();
+        ctx.fillStyle = "#6c7684"; ctx.fillRect(1, 1, W - 2, H - 2);
+        ctx.strokeStyle = "#3c434e"; ctx.strokeRect(1, 1, W - 2, H - 2);
+        ctx.beginPath(); ctx.arc(W / 2, H / 2, Math.min(W, H) * 0.3, 0, Math.PI * 2); ctx.stroke();
         ctx.beginPath();
         const a = time * 0.0006;
-        ctx.moveTo(px + TILE / 2 - Math.cos(a) * 5, py + TILE / 2 - Math.sin(a) * 5);
-        ctx.lineTo(px + TILE / 2 + Math.cos(a) * 5, py + TILE / 2 + Math.sin(a) * 5);
+        ctx.moveTo(W / 2 - Math.cos(a) * Math.min(W, H) * 0.24, H / 2 - Math.sin(a) * Math.min(W, H) * 0.24);
+        ctx.lineTo(W / 2 + Math.cos(a) * Math.min(W, H) * 0.24, H / 2 + Math.sin(a) * Math.min(W, H) * 0.24);
         ctx.stroke();
         ctx.fillStyle = "#ffd54a";
-        ctx.fillRect(px + 3, py + 2, 4, 2);
+        ctx.fillRect(W * 0.2, 3, W * 0.25, 4);
       } else {
-        ctx.strokeStyle = "#3c434e"; ctx.strokeRect(px + 1, py + 1, TILE - 2, TILE - 2);
+        ctx.strokeStyle = "#3c434e";
+        ctx.strokeRect(1, 1, W - 2, H - 2);
+        ctx.fillStyle = "rgba(143,162,181,0.28)";
+        ctx.fillRect(1, 1, W - 2, H - 2);
       }
       break;
     }
-    case T.WIRE: {
+    case T.WIRE:
       // связи рисуются отдельно в drawWires
       break;
-    }
     case T.LAMP: {
       ctx.strokeStyle = "#5a5f66"; ctx.lineWidth = 1.5;
-      ctx.beginPath(); ctx.moveTo(px + TILE / 2, py); ctx.lineTo(px + TILE / 2, py + 6); ctx.stroke();
+      ctx.beginPath(); ctx.moveTo(DUC / 2, 0); ctx.lineTo(DUC / 2, 6); ctx.stroke();
       ctx.fillStyle = powered ? "#fff3b0" : "#888a8e";
-      ctx.beginPath(); ctx.arc(px + TILE / 2, py + 10, 5, 0, Math.PI * 2); ctx.fill();
+      ctx.beginPath(); ctx.arc(DUC / 2, 10, 5, 0, Math.PI * 2); ctx.fill();
       if (powered) {
-        // мягкий ореол света вокруг работающей лампы
-        const gl = ctx.createRadialGradient(px + TILE / 2, py + 10, 2, px + TILE / 2, py + 10, TILE * 2.6);
+        const gl = ctx.createRadialGradient(DUC / 2, 10, 2, DUC / 2, 10, DUC * 2.6);
         gl.addColorStop(0, "rgba(255,224,150,0.30)");
         gl.addColorStop(0.45, "rgba(255,214,130,0.12)");
         gl.addColorStop(1, "rgba(255,205,110,0)");
         ctx.fillStyle = gl;
-        ctx.fillRect(px - TILE * 2.6, py - TILE * 2.6, TILE * 6.2, TILE * 6.2);
+        ctx.fillRect(-DUC * 2.6, -DUC * 2.6, DUC * 6.2, DUC * 6.2);
         ctx.fillStyle = "rgba(255,243,176,0.25)";
-        ctx.beginPath(); ctx.arc(px + TILE / 2, py + 10, 9, 0, Math.PI * 2); ctx.fill();
+        ctx.beginPath(); ctx.arc(DUC / 2, 10, 9, 0, Math.PI * 2); ctx.fill();
       }
       break;
     }
+    case T.LAMP_EM: {
+      ctx.fillStyle = "#37474f"; ctx.fillRect(3, 4, DUC - 6, DUC - 10);
+      ctx.strokeStyle = "#546e7a"; ctx.strokeRect(3, 4, DUC - 6, DUC - 10);
+      ctx.fillStyle = "#a5d6a7";
+      ctx.fillRect(5, 7, DUC - 10, 4);
+      const gl = ctx.createRadialGradient(DUC / 2, 10, 2, DUC / 2, 10, DUC * 1.6);
+      gl.addColorStop(0, "rgba(140,220,120,0.22)");
+      gl.addColorStop(1, "rgba(140,220,120,0)");
+      ctx.fillStyle = gl;
+      ctx.fillRect(-DUC * 1.6, -DUC * 1.6, DUC * 4.2, DUC * 4.2);
+      break;
+    }
+    case T.FLOODLIGHT: {
+      ctx.strokeStyle = "#546e7a"; ctx.lineWidth = 2;
+      ctx.beginPath(); ctx.moveTo(4, DUC - 2); ctx.lineTo(4, DUC - 8); ctx.stroke();
+      ctx.fillStyle = "#37474f"; ctx.fillRect(2, 4, DUC - 6, 9);
+      ctx.fillStyle = powered ? "#fff9c4" : "#607d8b";
+      ctx.beginPath(); ctx.arc(DUC - 5, 8.5, 5.5, 0, Math.PI * 2); ctx.fill();
+      if (powered) {
+        const gl = ctx.createRadialGradient(DUC - 5, 8.5, 3, DUC - 5, 8.5, DUC * 3.4);
+        gl.addColorStop(0, "rgba(255,249,196,0.42)");
+        gl.addColorStop(1, "rgba(255,249,196,0)");
+        ctx.fillStyle = gl;
+        ctx.fillRect(-DUC * 3.4, -DUC * 3.4, DUC * 7.8, DUC * 7.8);
+      }
+      break;
+    }
+    case T.CAMERA: {
+      ctx.fillStyle = "#455a64"; ctx.fillRect(2, 5, DUC - 7, 8);
+      ctx.strokeStyle = "#263238"; ctx.strokeRect(2, 5, DUC - 7, 8);
+      ctx.fillStyle = "#263238";
+      ctx.beginPath(); ctx.arc(DUC - 7, 9, 3.2, 0, Math.PI * 2); ctx.fill();
+      ctx.fillStyle = "#8fa2b5";
+      ctx.fillRect(4, DUC - 3, 8, 2);
+      const blink = Math.floor(time / 500) % 2 === 0;
+      ctx.fillStyle = blink ? "#ff5252" : "#7f1d1d";
+      ctx.beginPath(); ctx.arc(6, 9, 1.6, 0, Math.PI * 2); ctx.fill();
+      break;
+    }
     case T.HEATER: {
-      ctx.fillStyle = "#e8e8ea"; ctx.fillRect(px + 3, py + 4, TILE - 8, TILE - 8);
-      ctx.strokeStyle = "#9a9ca0"; ctx.strokeRect(px + 3, py + 4, TILE - 8, TILE - 8);
+      ctx.fillStyle = "#e8e8ea"; ctx.fillRect(2, 4, W - 6, H - 8);
+      ctx.strokeStyle = "#9a9ca0"; ctx.strokeRect(2, 4, W - 6, H - 8);
       ctx.fillStyle = powered ? (Math.floor(time / 300) % 2 ? "#ff8a65" : "#ff5a3c") : "#b0b2b6";
-      for (let k = 0; k < 3; k++) ctx.fillRect(px + 6, py + 8 + k * 5, TILE - 14, 3);
+      for (let k = 0; k < Math.max(2, Math.floor((H - 16) / 7)); k++) ctx.fillRect(5, 9 + k * 7, W - 12, 3);
+      break;
+    }
+    case T.HEATER2: {
+      ctx.fillStyle = "#cfd8dc"; ctx.fillRect(2, 3, W - 5, H - 7);
+      ctx.strokeStyle = "#78909c"; ctx.strokeRect(2, 3, W - 5, H - 7);
+      ctx.fillStyle = "#37474f"; ctx.fillRect(5, 7, W - 11, 6);
+      ctx.fillStyle = powered ? (Math.floor(time / 220) % 2 ? "#ff7043" : "#ffab40") : "#90a4ae";
+      ctx.beginPath();
+      ctx.arc(W / 2 - 2, H * 0.55, Math.min(W, H) * 0.22, 0, Math.PI * 2); ctx.fill();
+      ctx.strokeStyle = powered ? "#ff8a65" : "#546e7a";
+      for (let k = 0; k < 3; k++) {
+        ctx.beginPath();
+        ctx.moveTo(W - 4, H * 0.35 + k * 6);
+        ctx.lineTo(W + 6, H * 0.35 + k * 6);
+        ctx.stroke();
+      }
       break;
     }
     case T.FILTER: {
-      ctx.fillStyle = "#cfd8dc"; ctx.fillRect(px + 2, py + 3, TILE - 4, TILE - 6);
-      ctx.strokeStyle = "#78909c"; ctx.strokeRect(px + 2, py + 3, TILE - 4, TILE - 6);
-      ctx.beginPath(); ctx.arc(px + TILE / 2, py + TILE / 2 - 1, 8, 0, Math.PI * 2);
+      ctx.fillStyle = "#cfd8dc"; ctx.fillRect(2, 3, W - 4, H - 6);
+      ctx.strokeStyle = "#78909c"; ctx.strokeRect(2, 3, W - 4, H - 6);
+      ctx.beginPath(); ctx.arc(W / 2, H / 2 - 1, Math.min(W, H) * 0.32, 0, Math.PI * 2);
       ctx.fillStyle = "#eceff1"; ctx.fill(); ctx.stroke();
       if (powered) {
         ctx.strokeStyle = "#37474f"; ctx.lineWidth = 2;
@@ -312,119 +524,190 @@ function drawDevice(ctx: CanvasRenderingContext2D, g: Game, id: number, x: numbe
         for (let b = 0; b < 3; b++) {
           const ang = a + (b * Math.PI * 2) / 3;
           ctx.beginPath();
-          ctx.moveTo(px + TILE / 2, py + TILE / 2 - 1);
-          ctx.lineTo(px + TILE / 2 + Math.cos(ang) * 7, py + TILE / 2 - 1 + Math.sin(ang) * 7);
+          ctx.moveTo(W / 2, H / 2 - 1);
+          ctx.lineTo(W / 2 + Math.cos(ang) * Math.min(W, H) * 0.28, H / 2 - 1 + Math.sin(ang) * Math.min(W, H) * 0.28);
           ctx.stroke();
         }
       } else {
         ctx.strokeStyle = "#90a4ae"; ctx.lineWidth = 2;
-        ctx.beginPath(); ctx.moveTo(px + TILE / 2 - 6, py + TILE / 2 - 1); ctx.lineTo(px + TILE / 2 + 6, py + TILE / 2 - 1); ctx.stroke();
+        ctx.beginPath(); ctx.moveTo(W / 2 - 8, H / 2 - 1); ctx.lineTo(W / 2 + 8, H / 2 - 1); ctx.stroke();
       }
       ctx.fillStyle = "#43a047";
-      ctx.fillRect(px + 4, py + TILE - 6, powered ? TILE - 8 : 3, 2);
+      ctx.fillRect(4, H - 7, powered ? W - 10 : 4, 3);
       break;
     }
     case T.GENERATOR: {
-      ctx.fillStyle = "#c7a13b"; ctx.fillRect(px + 2, py + 6, TILE - 4, TILE - 10);
-      ctx.fillStyle = "#a3832e"; ctx.fillRect(px + 4, py + 8, TILE - 8, 4);
-      ctx.fillStyle = "#37474f"; ctx.fillRect(px + TILE - 8, py - 2, 4, 9); // выхлопная труба
-      ctx.fillStyle = "#263238"; ctx.fillRect(px + 5, py + TILE - 8, TILE - 10, 4);
+      ctx.fillStyle = "#c7a13b"; ctx.fillRect(2, H * 0.3, W - 6, H * 0.62);
+      ctx.fillStyle = "#a3832e"; ctx.fillRect(4, H * 0.42, W - 10, 6);
+      ctx.fillStyle = "#37474f"; ctx.fillRect(W - 10, 1, 5, H * 0.3); // выхлопная труба
+      ctx.fillStyle = "#263238"; ctx.fillRect(5, H - 10, W - 12, 5);
       const fuel = m?.fuel ?? 0;
-      ctx.fillStyle = "#1b1e24"; ctx.fillRect(px + 5, py + 13, TILE - 12, 4);
+      ctx.fillStyle = "#1b1e24"; ctx.fillRect(5, H * 0.72, W - 14, 6);
       ctx.fillStyle = fuel > 2 ? "#66bb6a" : fuel > 0 ? "#ffa726" : "#ef5350";
-      ctx.fillRect(px + 6, py + 14, Math.min(1, fuel / 20) * (TILE - 14), 2);
+      ctx.fillRect(6, H * 0.72 + 1, Math.min(1, fuel / 5) * (W - 16), 4);
       if ((m?.on ?? false) && fuel > 0) {
         ctx.fillStyle = "rgba(80,80,80,0.35)";
-        ctx.beginPath(); ctx.arc(px + TILE - 6, py - 4 - ((time / 60) % 6), 2.5, 0, Math.PI * 2); ctx.fill();
+        ctx.beginPath(); ctx.arc(W - 7.5, -3 - ((time / 60) % 6), 3.5, 0, Math.PI * 2); ctx.fill();
       }
       break;
     }
-    case T.SOLAR: {
-      ctx.fillStyle = "#546e7a"; ctx.fillRect(px + 8, py + TILE - 8, 4, 8);
+    case T.SOLAR:
+    case T.SOLAR2: {
+      ctx.fillStyle = "#546e7a";
+      ctx.fillRect(W * 0.15, H - 9, 4, 9); ctx.fillRect(W - 9, H - 9, 4, 9);
       ctx.save();
-      ctx.translate(px + TILE / 2, py + TILE / 2);
+      ctx.translate(W / 2, H * 0.45);
       ctx.rotate(-0.35);
-      ctx.fillStyle = "#26c6da"; ctx.fillRect(-TILE / 2 + 1, -TILE / 2 + 5, TILE - 2, TILE / 2);
+      ctx.fillStyle = "#26c6da";
+      ctx.fillRect(-W * 0.48, -H * 0.34, W * 0.96, H * 0.5);
       ctx.strokeStyle = "#006064";
-      for (let k = 1; k < 4; k++) {
-        ctx.beginPath(); ctx.moveTo(-TILE / 2 + 1, -TILE / 2 + 5 + (k * TILE / 2) / 4); ctx.lineTo(TILE / 2 - 1, -TILE / 2 + 5 + (k * TILE / 2) / 4); ctx.stroke();
+      const rows = id === T.SOLAR2 ? 3 : 2;
+      for (let k = 1; k < rows; k++) {
+        ctx.beginPath(); ctx.moveTo(-W * 0.48, -H * 0.34 + (k * H * 0.5) / rows); ctx.lineTo(W * 0.48, -H * 0.34 + (k * H * 0.5) / rows); ctx.stroke();
       }
-      ctx.strokeRect(-TILE / 2 + 1, -TILE / 2 + 5, TILE - 2, TILE / 2);
+      for (let k = 1; k < 4; k++) {
+        ctx.beginPath(); ctx.moveTo(-W * 0.48 + (k * W * 0.96) / 4, -H * 0.34); ctx.lineTo(-W * 0.48 + (k * W * 0.96) / 4, H * 0.16); ctx.stroke();
+      }
+      ctx.strokeRect(-W * 0.48, -H * 0.34, W * 0.96, H * 0.5);
+      if (id === T.SOLAR2) {
+        ctx.fillStyle = "#ffd54a";
+        ctx.fillRect(-W * 0.44, H * 0.2, 6, 3);
+        ctx.fillRect(W * 0.38, H * 0.2, 6, 3);
+      }
       ctx.restore();
       break;
     }
+    case T.WINDGEN: {
+      ctx.strokeStyle = "#90a4ae"; ctx.lineWidth = 2.5;
+      ctx.beginPath(); ctx.moveTo(W / 2, H); ctx.lineTo(W / 2, 7); ctx.stroke();
+      ctx.strokeStyle = "#546e7a"; ctx.lineWidth = 1.5;
+      for (let k = 1; k <= 3; k++) { ctx.beginPath(); ctx.moveTo(W / 2 - 4, H - k * (H / 4)); ctx.lineTo(W / 2 + 4, H - k * (H / 4)); ctx.stroke(); }
+      const rot = powered ? time * 0.004 : time * 0.0008;
+      ctx.fillStyle = "#eceff1";
+      for (let b = 0; b < 3; b++) {
+        const ang = rot + (b * Math.PI * 2) / 3;
+        ctx.beginPath();
+        ctx.moveTo(W / 2, 7);
+        ctx.lineTo(W / 2 + Math.cos(ang) * 12, 7 + Math.sin(ang) * 12);
+        ctx.lineTo(W / 2 + Math.cos(ang + 0.35) * 9, 7 + Math.sin(ang + 0.35) * 9);
+        ctx.closePath(); ctx.fill();
+      }
+      ctx.fillStyle = "#546e7a";
+      ctx.beginPath(); ctx.arc(W / 2, 7, 2.5, 0, Math.PI * 2); ctx.fill();
+      break;
+    }
     case T.WATERTANK: {
-      ctx.fillStyle = "#4f86c6"; ctx.fillRect(px + 4, py + 2, TILE - 8, TILE - 4);
-      ctx.strokeStyle = "#2c5a8f"; ctx.strokeRect(px + 4, py + 2, TILE - 8, TILE - 4);
-      const w = (m?.water ?? 0) / 45;
+      ctx.fillStyle = "#4f86c6"; ctx.fillRect(4, 2, W - 8, H - 5);
+      ctx.strokeStyle = "#2c5a8f"; ctx.strokeRect(4, 2, W - 8, H - 5);
+      const lvl = (m?.water ?? 0) / 45;
       ctx.fillStyle = "#a8d0f0";
-      ctx.fillRect(px + 6, py + 3 + (1 - w) * (TILE - 10), TILE - 12, (TILE - 10) * w);
+      const wh = (H - 10) * lvl;
+      ctx.fillRect(6, 4 + (H - 10 - wh), W - 12, wh);
       ctx.fillStyle = "#2c5a8f";
-      ctx.fillRect(px + 4, py + TILE / 2 - 2, TILE - 8, 2);
+      ctx.fillRect(4, H * 0.48, W - 8, 3);
+      ctx.fillStyle = "#37474f";
+      ctx.fillRect(W * 0.42, 0, 4, 3);
       break;
     }
     case T.FOODCRATE: {
-      ctx.fillStyle = "#a5763f"; ctx.fillRect(px + 3, py + 6, TILE - 6, TILE - 10);
-      ctx.strokeStyle = "#6e4d26"; ctx.strokeRect(px + 3, py + 6, TILE - 6, TILE - 10);
-      ctx.beginPath(); ctx.moveTo(px + 3, py + 6); ctx.lineTo(px + TILE - 3, py + TILE - 4);
-      ctx.moveTo(px + TILE - 3, py + 6); ctx.lineTo(px + 3, py + TILE - 4); ctx.stroke();
+      ctx.fillStyle = "#a5763f"; ctx.fillRect(3, H * 0.25, W - 6, H * 0.68);
+      ctx.strokeStyle = "#6e4d26"; ctx.strokeRect(3, H * 0.25, W - 6, H * 0.68);
+      ctx.beginPath();
+      ctx.moveTo(3, H * 0.25); ctx.lineTo(W - 3, H - 6);
+      ctx.moveTo(W - 3, H * 0.25); ctx.lineTo(3, H - 6);
+      ctx.stroke();
       ctx.fillStyle = "#e5e9f0";
-      ctx.fillRect(px + TILE / 2 - 5, py + 2, 10, 6);
+      ctx.fillRect(W / 2 - 6, 3, 12, 7);
       ctx.fillStyle = "#c62828";
-      ctx.fillRect(px + TILE / 2 - 3, py + 3, 6, 2);
-      ctx.fillRect(px + TILE / 2 - 1, py + 3, 2, 4);
+      ctx.fillRect(W / 2 - 4, 4, 8, 2.5);
+      ctx.fillRect(W / 2 - 1.5, 4, 3, 5);
+      break;
+    }
+    case T.STOREFOOD: {
+      ctx.fillStyle = "#6e4d26"; ctx.fillRect(2, 2, W - 4, H - 4);
+      ctx.fillStyle = "#5e4326";
+      for (let k = 1; k < 3; k++) ctx.fillRect(3, (k * H) / 3, W - 6, 2.5);
+      const cans = ["#c62828", "#2e7d32", "#f9a825", "#1565c0"];
+      for (let row = 0; row < 2; row++)
+        for (let k = 0; k < 4; k++) {
+          ctx.fillStyle = cans[(row * 4 + k) % cans.length];
+          ctx.fillRect(5 + k * ((W - 10) / 4), (row * H) / 3 + 4, (W - 10) / 4 - 4, H / 3 - 8);
+        }
+      break;
+    }
+    case T.AIRTANK: {
+      ctx.fillStyle = "#26a69a"; ctx.fillRect(4, 3, W - 8, H - 7);
+      ctx.strokeStyle = "#00695c"; ctx.strokeRect(4, 3, W - 8, H - 7);
+      ctx.fillStyle = "#b2dfdb";
+      for (let k = 1; k < 3; k++) ctx.fillRect(4, 3 + (k * (H - 7)) / 3, W - 8, 2.5);
+      ctx.fillStyle = "#37474f";
+      ctx.fillRect(W / 2 - 3, 0, 6, 4);
+      ctx.fillStyle = "#eceff1";
+      ctx.fillRect(W / 2 + 3, 0, 3, 3);
+      break;
+    }
+    case T.WELL: {
+      ctx.fillStyle = "#546e7a"; ctx.fillRect(2, 4, W - 4, H - 6);
+      ctx.strokeStyle = "#263238"; ctx.strokeRect(2, 4, W - 4, H - 6);
+      ctx.fillStyle = "#0d1b2a"; ctx.fillRect(W * 0.3, 6, W * 0.4, H - 10);
+      ctx.fillStyle = "#78909c"; ctx.fillRect(W * 0.42, 0, W * 0.16, 6);
+      ctx.strokeStyle = "#cfd8dc"; ctx.lineWidth = 2;
+      const cr = Math.sin(time * 0.004) * 2;
+      ctx.beginPath(); ctx.arc(W / 2, 3, 4 + cr, 0, Math.PI * 2); ctx.stroke();
       break;
     }
     case T.BED: {
-      ctx.fillStyle = "#7a5636"; ctx.fillRect(px + 1, py + TILE - 8, TILE - 2, 5);
-      ctx.fillStyle = "#c62828"; ctx.fillRect(px + 1, py + TILE - 12, TILE - 2, 5);
-      ctx.fillStyle = "#eceff1"; ctx.fillRect(px + 2, py + TILE - 14, 9, 4);
+      ctx.fillStyle = "#7a5636"; ctx.fillRect(1, H - 9, W - 2, 7);
+      ctx.fillStyle = "#c62828"; ctx.fillRect(1, H - 15, W - 2, 7);
+      ctx.fillStyle = "#eceff1"; ctx.fillRect(3, H - 19, W * 0.32, 5);
+      ctx.fillStyle = "#7a5636"; ctx.fillRect(1, 2, 3, H - 10); // изголовье
       break;
     }
     case T.MEDBOX: {
-      ctx.fillStyle = "#eceff1"; ctx.fillRect(px + 5, py + 6, TILE - 10, TILE - 12);
-      ctx.strokeStyle = "#90a4ae"; ctx.strokeRect(px + 5, py + 6, TILE - 10, TILE - 12);
+      ctx.fillStyle = "#eceff1"; ctx.fillRect(5, 6, DUC - 10, DUC - 12);
+      ctx.strokeStyle = "#90a4ae"; ctx.strokeRect(5, 6, DUC - 10, DUC - 12);
       ctx.fillStyle = "#c62828";
-      ctx.fillRect(px + TILE / 2 - 2, py + 8, 4, TILE - 16);
-      ctx.fillRect(px + 7, py + TILE / 2 - 2, TILE - 14, 4);
+      ctx.fillRect(DUC / 2 - 2, 8, 4, DUC - 16);
+      ctx.fillRect(7, DUC / 2 - 2, DUC - 14, 4);
       break;
     }
     case T.RADIO: {
-      ctx.fillStyle = "#4a5560"; ctx.fillRect(px + 4, py + 10, TILE - 8, TILE - 14);
-      ctx.strokeStyle = "#2e3440"; ctx.strokeRect(px + 4, py + 10, TILE - 8, TILE - 14);
-      ctx.strokeStyle = "#cfd8dc"; ctx.beginPath(); ctx.moveTo(px + TILE - 7, py + 10); ctx.lineTo(px + TILE - 2, py); ctx.stroke();
+      ctx.fillStyle = "#4a5560"; ctx.fillRect(4, 10, DUC - 8, DUC - 14);
+      ctx.strokeStyle = "#2e3440"; ctx.strokeRect(4, 10, DUC - 8, DUC - 14);
+      ctx.strokeStyle = "#cfd8dc"; ctx.beginPath(); ctx.moveTo(DUC - 7, 10); ctx.lineTo(DUC - 2, 0); ctx.stroke();
       ctx.fillStyle = (Math.floor(time / 800) % 2) ? "#66bb6a" : "#2e7d32";
-      ctx.fillRect(px + 6, py + 12, 4, 3);
-      ctx.fillStyle = "#78909c"; ctx.fillRect(px + 12, py + 12, 6, 3);
+      ctx.fillRect(6, 12, 4, 3);
+      ctx.fillStyle = "#78909c"; ctx.fillRect(12, 12, 6, 3);
       break;
     }
     case T.CAMPFIRE: {
       ctx.strokeStyle = "#5e4326"; ctx.lineWidth = 3;
-      ctx.beginPath(); ctx.moveTo(px + 4, py + TILE - 4); ctx.lineTo(px + TILE - 4, py + TILE - 10);
-      ctx.moveTo(px + TILE - 4, py + TILE - 4); ctx.lineTo(px + 4, py + TILE - 10); ctx.stroke();
+      ctx.beginPath();
+      ctx.moveTo(4, H - 4); ctx.lineTo(W - 4, H - 11);
+      ctx.moveTo(W - 4, H - 4); ctx.lineTo(4, H - 11);
+      ctx.stroke();
       if (m?.on) {
-        const fl = Math.sin(time / 60 + i) * 2;
+        const fl = Math.sin(time / 60 + i) * 3;
         ctx.fillStyle = "#ff9800";
-        ctx.beginPath(); ctx.moveTo(px + TILE / 2 - 5, py + TILE - 8); ctx.quadraticCurveTo(px + TILE / 2, py + TILE - 22 - fl, px + TILE / 2 + 5, py + TILE - 8); ctx.fill();
+        ctx.beginPath(); ctx.moveTo(W / 2 - 6, H - 9); ctx.quadraticCurveTo(W / 2, H - 26 - fl, W / 2 + 6, H - 9); ctx.fill();
         ctx.fillStyle = "#ffd54a";
-        ctx.beginPath(); ctx.moveTo(px + TILE / 2 - 3, py + TILE - 8); ctx.quadraticCurveTo(px + TILE / 2, py + TILE - 16 - fl, px + TILE / 2 + 3, py + TILE - 8); ctx.fill();
+        ctx.beginPath(); ctx.moveTo(W / 2 - 3.5, H - 9); ctx.quadraticCurveTo(W / 2, H - 18 - fl, W / 2 + 3.5, H - 9); ctx.fill();
       }
       break;
     }
     case T.STOVE: {
-      ctx.fillStyle = "#37474f"; ctx.fillRect(px + 2, py + 4, TILE - 4, TILE - 6);
-      ctx.strokeStyle = "#1c242b"; ctx.strokeRect(px + 2, py + 4, TILE - 4, TILE - 6);
+      ctx.fillStyle = "#37474f"; ctx.fillRect(2, 4, W - 4, H - 6);
+      ctx.strokeStyle = "#1c242b"; ctx.strokeRect(2, 4, W - 4, H - 6);
       ctx.fillStyle = m?.on ? "#ff9800" : "#263238";
-      ctx.fillRect(px + 6, py + 12, TILE - 12, 8);
+      ctx.fillRect(5, H * 0.55, W - 11, 9);
       ctx.fillStyle = "#78909c";
-      ctx.fillRect(px + 4, py + 6, TILE - 8, 3);
+      ctx.fillRect(4, 7, W - 8, 3);
       if (m?.on) {
         ctx.fillStyle = "rgba(90,90,90,0.3)";
-        ctx.beginPath(); ctx.arc(px + TILE / 2, py - 2 - ((time / 70) % 8), 3, 0, Math.PI * 2); ctx.fill();
+        ctx.beginPath(); ctx.arc(W - 6, -2 - ((time / 70) % 9), 3.5, 0, Math.PI * 2); ctx.fill();
       }
       break;
     }
-  }
   }
   ctx.restore();
 }
@@ -533,8 +816,9 @@ function drawEdges(ctx: CanvasRenderingContext2D, g: Game, id: number, x: number
 }
 
 // ---------- человекоподобные ----------
-// масштаб фигуры под базовый размер клетки (пиксельные константы написаны под 26 px)
-const HSCALE = TILE / 26;
+// масштаб фигуры под базовый размер клетки (пиксельные константы написаны под 26 px);
+// рост игрока 1.7 м = 17 клеток — фигура 34 «дизайн-пикселя» тянется на 17 клеток
+const HSCALE = (17 * TILE) / 34;
 
 function paintFigure(
   ctx: CanvasRenderingContext2D, anim: number, facing: number,
@@ -679,31 +963,33 @@ export function draw(ctx: CanvasRenderingContext2D, g: Game, time: number) {
   const y0 = Math.max(0, Math.floor(g.cam.y - halfH) - 1);
   const y1 = Math.min(g.H - 1, Math.ceil(g.cam.y + halfH) + 1);
 
-  // фон пещер
-  for (let x = x0; x <= x1; x++) {
-    const top = g.topO[x];
-    if (top < g.H) {
-      ctx.fillStyle = "#14100c";
-      ctx.fillRect(x * TILE, top * TILE, TILE + 0.5, (g.H - top) * TILE);
-    }
-  }
+  // местность — блиты из кэш-чанков (фон пещер, спрайты, фаски)
+  blitChunks(ctx, g, x0, y0, x1, y1);
 
-  // блоки
+  // динамический слой: устройства и трещины поверх местности
   for (let y = y0; y <= y1; y++)
     for (let x = x0; x <= x1; x++) {
       const i = y * g.W + x;
       const id = g.tiles[i];
       if (id === T.AIR || id === T.WATER) continue;
       const px = x * TILE, py = y * TILE;
-      if (id === T.DOOR || id === T.STEELDOOR || id === T.HATCH || id === T.WIRE || DEFS[id].device) {
-        drawDevice(ctx, g, id, x, y, i, g.powered.has(i), time);
+      if (id === T.WIRE || DEFS[id].device) {
+        // многоклеточное устройство рисуется один раз от корневой клетки
+        const m = g.meta.get(i);
+        if (m?.root !== undefined) continue; // не корень — рисует корень
+        let fw = 1, fh = 1;
+        if (m?.cells && m.cells.length) {
+          const rx = m.cells[0] % g.W, ry = Math.floor(m.cells[0] / g.W);
+          const lx = m.cells[m.cells.length - 1] % g.W;
+          fw = lx - rx + 1;
+          fh = Math.floor(m.cells[m.cells.length - 1] / g.W) - ry + 1;
+        }
+        drawDevice(ctx, g, id, x, y, i, g.powered.has(i), time, fw, fh);
         if (id !== T.WIRE) continue;
-      } else {
-        ctx.drawImage(sprite(id, x, y), px, py);
-        drawEdges(ctx, g, id, x, y);
       }
       // трещины
-      const maxHp = DEFS[id].hp;
+      const de0 = DEFS[id];
+      const maxHp = de0.unit === "cell" ? de0.hp : de0.hp / 10;
       const over = stressOf(g, i);
       if (maxHp > 1 && g.hpArr[i] < maxHp || over > 0.55) {
         const dmg = Math.max(1 - g.hpArr[i] / maxHp, (over - 0.55) / 0.45);
@@ -751,12 +1037,12 @@ export function draw(ctx: CanvasRenderingContext2D, g: Game, time: number) {
       }
     }
 
-  // отметки глубины
+  // отметки глубины (шаг 5 м = 50 клеток)
   ctx.font = "9px monospace";
   ctx.fillStyle = "rgba(255,255,255,0.22)";
   const cxCol = clamp(Math.round(g.cam.x), 0, g.W - 1);
   for (let dpt = 5; dpt <= 60; dpt += 5) {
-    const wy = (g.surf[cxCol] + dpt) * TILE;
+    const wy = (g.surf[cxCol] + dpt * 10) * TILE;
     if (wy > (g.cam.y - halfH) * TILE && wy < (g.cam.y + halfH) * TILE) {
       ctx.fillText(`-${dpt} м`, (x0 + 0.5) * TILE, wy);
     }
@@ -860,8 +1146,9 @@ export function draw(ctx: CanvasRenderingContext2D, g: Game, time: number) {
   }
 
 
-  // ---------- освещение ----------
-  const lw = x1 - x0 + 1, lh = y1 - y0 + 1;
+  // ---------- освещение (сетка в ПОЛОВИННОМ разрешении — блок 2×2 клетки) ----------
+  const LS = 2; // клеток в одном «световом блоке»
+  const lw = Math.ceil((x1 - x0 + 1) / LS), lh = Math.ceil((y1 - y0 + 1) / LS);
   if (!drawLightBuf || drawLightBuf.width !== lw || drawLightBuf.height !== lh) {
     drawLightBuf = makeCanvas(lw, lh)[0];
     drawLightData = drawLightBuf.getContext("2d")!.createImageData(lw, lh);
@@ -871,43 +1158,58 @@ export function draw(ctx: CanvasRenderingContext2D, g: Game, time: number) {
   light.fill(0);
   const ld = drawLightData!;
 
-  // что блокирует свет (открытая дверь/люк пропускают свет)
-  const blocksLight = (x: number, y: number) => {
-    if (x < 0 || y < 0 || x >= g.W || y >= g.H) return true;
-    const i = y * g.W + x;
-    const id = g.tiles[i];
-    const de = DEFS[id];
-    if (!de.solid || de.transparent || id === T.WIRE || id === T.LADDER) return false;
-    if ((id === T.DOOR || id === T.STEELDOOR || id === T.HATCH) && doorOpen(g, i)) return false;
-    return true;
+  // что блокирует свет в световом блоке (открытая дверь/люк пропускают свет)
+  const blocksLightB = (bx: number, by: number) => {
+    for (let dy = 0; dy < LS; dy++)
+      for (let dx = 0; dx < LS; dx++) {
+        const wx = bx * LS + dx + x0, wy = by * LS + dy + y0;
+        if (wx < 0 || wy < 0 || wx >= g.W || wy >= g.H) return true;
+        const i = wy * g.W + wx;
+        const id = g.tiles[i];
+        const de = DEFS[id];
+        if (!de.solid || de.transparent || id === T.WIRE || id === T.LADDER) continue;
+        if ((id === T.DOOR || id === T.STEELDOOR || id === T.HATCH) && doorOpen(g, i)) continue;
+        return true;
+      }
+    return false;
   };
 
   // источники: небо (рассеянный свет неба над поверхностью)
   for (let x = x0; x <= x1; x++) {
-    for (let y = y0; y < Math.min(g.topO[x], y1 + 1); y++) {
-      light[(y - y0) * lw + (x - x0)] = Math.max(light[(y - y0) * lw + (x - x0)], amb);
+    const bx = (x - x0) >> 1;
+    const top = Math.min(g.topO[x], y1 + 1);
+    for (let y = y0; y < top; y++) {
+      const k = ((y - y0) >> 1) * lw + bx;
+      light[k] = Math.max(light[k], amb);
     }
   }
   const seedL = (wx: number, wy: number, v: number) => {
-    if (wx < x0 || wx > x1 || wy < y0 || wy > y1) return;
-    const k = (wy - y0) * lw + (wx - x0);
+    const bx = clamp(Math.floor((wx - x0) / LS), 0, lw - 1);
+    const by = clamp(Math.floor((wy - y0) / LS), 0, lh - 1);
+    const k = by * lw + bx;
     light[k] = Math.max(light[k], v);
   };
-  for (const [i] of g.meta) {
+  for (const [i, m] of g.meta) {
+    if (m.root !== undefined) continue; // многозачерк: свет — от корня
     const id = g.tiles[i];
     const x = i % g.W, y = Math.floor(i / g.W);
     if (id === T.LAMP && g.powered.has(i)) seedL(x, y, 1);
-    if (id === T.CAMPFIRE && g.meta.get(i)?.on) seedL(x, y, 0.95);
-    if (id === T.STOVE && g.meta.get(i)?.on) seedL(x, y, 0.75);
+    if (id === T.CAMPFIRE && m.on) seedL(x + (DEFS[id].foot?.[0] ?? 1) / 2, y + (DEFS[id].foot?.[1] ?? 1) / 2, 0.95);
+    if (id === T.STOVE && m.on) seedL(x + (DEFS[id].foot?.[0] ?? 1) / 2, y + (DEFS[id].foot?.[1] ?? 1) / 2, 0.75);
   }
   for (let y = y0; y <= y1; y++)
-    for (let x = x0; x <= x1; x++)
-      if (mountDevOf(g.mount[y * g.W + x]) === T.LAMP) seedL(x, y, 1);
-  seedL(Math.floor(p.x), Math.floor(p.y - 1), 0.65);
+    for (let x = x0; x <= x1; x++) {
+      const mid = mountDevOf(g.mount[y * g.W + x]);
+      if (mid === T.LAMP) seedL(x, y, 1);
+      else if (mid === T.LAMP_EM) seedL(x, y, 0.55);
+      else if (mid === T.FLOODLIGHT && g.powered.has(y * g.W + x)) seedL(x, y, 1.35);
+    }
+  seedL(Math.floor(p.x), Math.floor(p.y - 9), 0.65);
   for (const pt of g.parts) {
     if (pt.kind === "fire" || pt.kind === "spark" || pt.kind === "flash") seedL(Math.floor(pt.x), Math.floor(pt.y), 0.7);
   }
-  // распространение рассеянного света (в воде свет гаснет быстрее — поглощение)
+  // распространение рассеянного света (в воде свет гаснет быстрее — поглощение);
+  // затухание на световой блок = затухание на клетку × LS (масштаб сохраняется)
   const q: number[] = [];
   for (let k = 0; k < light.length; k++) if (light[k] > 0.02) q.push(k);
   let qi = 0;
@@ -919,9 +1221,9 @@ export function draw(ctx: CanvasRenderingContext2D, g: Game, time: number) {
     const nb = [[lx - 1, ly], [lx + 1, ly], [lx, ly - 1], [lx, ly + 1]];
     for (const [nx, ny] of nb) {
       if (nx < 0 || ny < 0 || nx >= lw || ny >= lh) continue;
-      if (blocksLight(nx + x0, ny + y0)) continue;
+      if (blocksLightB(nx, ny)) continue;
       const nk = ny * lw + nx;
-      const dec = g.water[(ny + y0) * g.W + (nx + x0)] ? 0.17 : 0.085;
+      const dec = (g.water[Math.min((ny * LS + 1 + y0), g.H - 1) * g.W + Math.min((nx * LS + 1 + x0), g.W - 1)] ? 0.034 : 0.017);
       const nl = l - dec;
       if (light[nk] < nl) { light[nk] = nl; q.push(nk); }
     }
@@ -931,7 +1233,7 @@ export function draw(ctx: CanvasRenderingContext2D, g: Game, time: number) {
     for (let lx = 0; lx < lw; lx++) {
       const k = ly * lw + lx;
       let v = light[k];
-      if (blocksLight(lx + x0, ly + y0)) {
+      if (blocksLightB(lx, ly)) {
         let m = 0;
         for (const [nx, ny] of [[lx - 1, ly], [lx + 1, ly], [lx, ly - 1], [lx, ly + 1]] as const) {
           if (nx < 0 || ny < 0 || nx >= lw || ny >= lh) continue;
@@ -946,7 +1248,7 @@ export function draw(ctx: CanvasRenderingContext2D, g: Game, time: number) {
     }
   drawLightBuf!.getContext("2d")!.putImageData(ld, 0, 0);
   ctx.imageSmoothingEnabled = true;
-  ctx.drawImage(drawLightBuf!, x0 * TILE, y0 * TILE, lw * TILE, lh * TILE);
+  ctx.drawImage(drawLightBuf!, x0 * TILE, y0 * TILE, lw * LS * TILE, lh * LS * TILE);
 
   ctx.restore();
 
@@ -975,7 +1277,7 @@ export function draw(ctx: CanvasRenderingContext2D, g: Game, time: number) {
     ctx.lineWidth = 1;
     ctx.setLineDash([4, 5]);
     ctx.beginPath();
-    ctx.arc(p.x * TILE, (p.y - 0.9) * TILE, REACH * TILE, 0, Math.PI * 2);
+    ctx.arc(p.x * TILE, (p.y - 9) * TILE, REACH * TILE, 0, Math.PI * 2);
     ctx.stroke();
     ctx.setLineDash([]);
   }
@@ -1019,9 +1321,9 @@ export function draw(ctx: CanvasRenderingContext2D, g: Game, time: number) {
         ctx.stroke();
         ctx.setLineDash([]);
         const newCells = routeNewCells(g);
-        const cost = newCells.length * routePrice(pipe);
+        const cost = Math.round(newCells.length * routePrice(pipe) / 10);
         bad = cost > g.money;
-        label = `${newCells.length} м · ${cost.toLocaleString("ru-RU")} ₽${bad ? " — НЕ ХВАТАЕТ" : ""}`;
+        label = `${(newCells.length / 10).toFixed(1)} м · ${cost.toLocaleString("ru-RU")} ₽${bad ? " — НЕ ХВАТАЕТ" : ""}`;
       } else {
         bad = true;
         label = "маршрут не найден";
@@ -1054,12 +1356,17 @@ export function draw(ctx: CanvasRenderingContext2D, g: Game, time: number) {
     const tx = Math.floor(wx) * TILE * z + cw / 2 - g.cam.x * TILE * z;
     const ty = Math.floor(wy) * TILE * z + ch / 2 - g.cam.y * TILE * z;
     if (placing) {
+      const pdef = DEFS[ITEMS[item as keyof typeof ITEMS].place!];
+      const foot = pdef.foot ?? [1, 1];
+      const gw = foot[0] * TILE * z, gh = foot[1] * TILE * z;
+      // стоячие устройства растут вверх от клетки клика; люк — вниз
+      const gy = ITEMS[item as keyof typeof ITEMS].place === T.HATCH ? ty : ty - gh + TILE * z;
       const ok = inReach && canPlaceQuick(g, Math.floor(wx), Math.floor(wy));
       ctx.fillStyle = ok ? "rgba(120,220,120,0.30)" : "rgba(230,90,90,0.30)";
-      ctx.fillRect(tx, ty, TILE * z, TILE * z);
+      ctx.fillRect(tx, gy, gw, gh);
       ctx.strokeStyle = ok ? "#7cdc7c" : "#e65a5a";
       ctx.lineWidth = 2;
-      ctx.strokeRect(tx, ty, TILE * z, TILE * z);
+      ctx.strokeRect(tx, gy, gw, gh);
       // подсказка о нагрузке/пролёте
       if (inReach) {
         const probe = loadProbe(g);
@@ -1068,8 +1375,8 @@ export function draw(ctx: CanvasRenderingContext2D, g: Game, time: number) {
           const wtxt = ctx.measureText(probe.text).width + 8;
           let bx = tx + (TILE * z) / 2 - wtxt / 2;
           bx = clamp(bx, 2, cw - wtxt - 2);
-          let byy = ty - 16;
-          if (byy < 24) byy = ty + TILE * z + 4;
+          let byy = gy - 16;
+          if (byy < 24) byy = gy + gh + 4;
           ctx.fillStyle = probe.bad ? "rgba(120,20,20,0.82)" : "rgba(15,25,15,0.78)";
           ctx.fillRect(bx, byy, wtxt, 14);
           ctx.fillStyle = probe.bad ? "#ff8a80" : "#c8e6c9";
@@ -1090,9 +1397,35 @@ export function draw(ctx: CanvasRenderingContext2D, g: Game, time: number) {
       }
     }
   }
-}
 
-// вспомогательное для курсора
+  // предпросмотр растягиваемого прямоугольника стройки
+  if (g.rect) {
+    const r = g.rect;
+    const x0r = Math.min(r.x0, r.x1), x1r = Math.max(r.x0, r.x1);
+    const y0r = Math.min(r.y0, r.y1), y1r = Math.max(r.y0, r.y1);
+    const rx = x0r * TILE * z + cw / 2 - g.cam.x * TILE * z;
+    const ry = y0r * TILE * z + ch / 2 - g.cam.y * TILE * z;
+    const rw = (x1r - x0r + 1) * TILE * z, rh = (y1r - y0r + 1) * TILE * z;
+    const stock = g.inv[g.sel as keyof typeof g.inv] ?? 0;
+    const total = (x1r - x0r + 1) * (y1r - y0r + 1);
+    ctx.fillStyle = "rgba(120,190,255,0.16)";
+    ctx.fillRect(rx, ry, rw, rh);
+    ctx.strokeStyle = total <= stock ? "#7ec8ff" : "#ffb74d";
+    ctx.lineWidth = 1.5;
+    ctx.setLineDash([6, 5]);
+    ctx.strokeRect(rx, ry, rw, rh);
+    ctx.setLineDash([]);
+    ctx.font = "11px monospace";
+    const label = `${total} кл. (${((x1r - x0r + 1) / 10).toFixed(1)}×${((y1r - y0r + 1) / 10).toFixed(1)} м) · запас ${stock}`;
+    const tw = ctx.measureText(label).width + 10;
+    const bx = clamp(rx + rw / 2 - tw / 2, 2, cw - tw - 2);
+    const byy = clamp(ry - 20, 24, ch - 26);
+    ctx.fillStyle = "rgba(12,24,32,0.85)";
+    ctx.fillRect(bx, byy, tw, 16);
+    ctx.fillStyle = total <= stock ? "#b3e5fc" : "#ffcc80";
+    ctx.fillText(label, bx + 5, byy + 12);
+  }
+}
 import { canPlaceAt } from "./engine";
 function canPlaceQuick(g: Game, x: number, y: number): boolean {
   return canPlaceAt(g, x + 0.5, y + 0.5).ok;

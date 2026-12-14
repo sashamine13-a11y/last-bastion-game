@@ -1,11 +1,14 @@
 // ============================================================
 // ПОСЛЕДНИЙ БАСТИОН — side view. Данные: тайлы, предметы, цены.
-// 1 тайл ≈ 1 метр. Цены — в рублях, приближены к реальным.
+// 1 клетка = 10 см (M2T = 10 клеток в метре). Цены — в рублях:
+// для сыпучих/листовых материалов цена указана за м³ (per = 1000 клеток),
+// для штучных — за штуку.
 // ============================================================
 
 export const TILE = 14; // базовый размер клетки, px (мельче сетка — точнее стройка)
-export const WORLD_W = 200;
-export const WORLD_H = 100;
+export const M2T = 10; // клеток в 1 метре (клетка = 10 см)
+export const WORLD_W = 2000; // = 200 м
+export const WORLD_H = 1000; // = 100 м глубины
 
 export const PREP_DAYS = 5;
 
@@ -44,6 +47,25 @@ export const T = {
   CAMPFIRE: 30,
   STOVE: 31,
   PIPE: 32, // воздуховод (монтажный слой, клетки не занимает)
+  PROP_WOOD: 33, // подпорка деревянная — несущая, но проходимая
+  PROP_STEEL: 34, // телескопическая стойка — несущая, но проходимая
+  SANDBAG: 35, // мешки с песком
+  SAND: 36, // песок (засыпка)
+  PROFLIST: 37, // профлист (лёгкая кровля/обшивка)
+  INSUL: 38, // минеральная вата
+  MESH: 39, // сетка-рабица
+  BARBED: 40, // колючая проволока
+  LADDER_STEEL: 41, // стальная лестница
+  SHEET: 42, // гидроизоляция (рулон)
+  CAMERA: 43, // камера наблюдения (крепёж)
+  LAMP_EM: 44, // аварийный светильник (крепёж, без питания)
+  FLOODLIGHT: 45, // прожектор (крепёж, мощный свет)
+  AIRTANK: 46, // баллон воздуха
+  WELL: 47, // скважина
+  STOREFOOD: 48, // продуктовый стеллаж
+  SOLAR2: 49, // солнечная батарея ×4
+  WINDGEN: 50, // ветрогенератор
+  HEATER2: 51, // тепловая пушка
 } as const;
 
 export interface TileDef {
@@ -58,9 +80,12 @@ export interface TileDef {
   device?: string;
   item?: string; // что падает в инвентарь при разрушении
   desc?: string;
-  mass?: number; // кг на блок 1 м³ (реальный вес)
-  cap?: number; // несущая способность: сколько кг держит на себе (Infinity — грунт/порода)
-  span?: number; // макс. вылет без опоры снизу, клеток (0 — только под опорой)
+  mass?: number; // кг: для обычных блоков — на блок 1 м³ (в клетке 10 см — делим на 1000), для unit:"cell" — на клетку
+  cap?: number; // несущая способность блока 1 м³ (unit:"cell" — клетки), кг (Infinity — грунт/порода)
+  span?: number; // макс. вылет без опоры снизу, м (unit:"cell" — клеток); 0 — только под опорой
+  unit?: "cell"; // значения mass/cap/span/hp/shield заданы сразу на клетку 10 см
+  foot?: [number, number]; // габарит устройства в клетках [ширина, высота] (якорь — левый нижний угол)
+  hurt?: number; // урон в секунду телам внутри клетки (колючка)
 }
 
 const t = (
@@ -96,46 +121,70 @@ DEFS[T.GLASS] = t("Бронестекло", { hp: 40, dig: 1.2, transparent: tru
 DEFS[T.STONEBLOCK] = t("Каменная кладка", { hp: 80, dig: 2.6, shield: 1.2, item: "stoneblock", mass: 2300, cap: 70000, span: 3 });
 DEFS[T.LADDER] = t("Лестница", { hp: 12, dig: 0.5, solid: false, transparent: true, airtight: false, climb: true, item: "ladder", mass: 15, cap: 0, span: 0 });
 DEFS[T.WIRE] = t("Электрокабель", { hp: 8, dig: 0.3, solid: false, transparent: true, airtight: false, item: "wire", mass: 4, cap: 0, span: 0 });
-DEFS[T.DOOR] = t("Дверь деревянная", { hp: 55, dig: 1.2, shield: 0.3, item: "door", device: "door", mass: 45, cap: 500, span: 0 });
-DEFS[T.STEELDOOR] = t("Дверь стальная", { hp: 200, dig: 2.8, shield: 1.6, item: "steeldoor", device: "door", mass: 120, cap: 4000, span: 0 });
-DEFS[T.HATCH] = t("Герметичный люк", { hp: 380, dig: 3.2, shield: 2.5, item: "hatch", device: "hatch", mass: 300, cap: 8000, span: 0 });
+// двери/люк — НЕ несущие элементы (рама воспринимает нагрузку сама); габарит — реальный размер
+DEFS[T.DOOR] = t("Дверь деревянная", { hp: 55, dig: 1.2, shield: 0.3, item: "door", device: "door", mass: 45, cap: 0, span: 0, foot: [9, 20] });
+DEFS[T.STEELDOOR] = t("Дверь стальная", { hp: 200, dig: 2.8, shield: 1.6, item: "steeldoor", device: "door", mass: 120, cap: 0, span: 0, foot: [9, 20] });
+DEFS[T.HATCH] = t("Герметичный люк", { hp: 380, dig: 3.2, shield: 2.5, item: "hatch", device: "hatch", mass: 300, cap: 0, span: 0, foot: [9, 9] });
 DEFS[T.LAMP] = t("Лампа", { hp: 14, dig: 0.4, solid: false, transparent: true, airtight: false, item: "lamp", device: "lamp", mass: 2, cap: 0, span: 0 });
-DEFS[T.HEATER] = t("Обогреватель", { hp: 40, dig: 0.9, solid: false, transparent: true, airtight: false, item: "heater", device: "heater", mass: 25, cap: 0, span: 0 });
-DEFS[T.FILTER] = t("Вентиляционный фильтр", { hp: 70, dig: 1.6, solid: false, transparent: true, airtight: false, item: "filter", device: "filter", mass: 120, cap: 0, span: 0 });
-DEFS[T.GENERATOR] = t("Дизель-генератор", { hp: 120, dig: 2.0, solid: false, transparent: true, airtight: false, item: "generator", device: "generator", mass: 320, cap: 0, span: 0 });
-DEFS[T.SOLAR] = t("Солнечная панель", { hp: 60, dig: 1.4, solid: false, transparent: true, airtight: false, item: "solar", device: "solar", mass: 22, cap: 0, span: 0 });
-DEFS[T.WATERTANK] = t("Цистерна воды", { hp: 80, dig: 1.5, solid: false, transparent: true, airtight: false, item: "watertank", device: "watertank", mass: 340, cap: 0, span: 0 });
-DEFS[T.FOODCRATE] = t("Ящик с провизией", { hp: 50, dig: 1.1, solid: false, transparent: true, airtight: false, item: "foodcrate", device: "foodcrate", mass: 60, cap: 0, span: 0 });
-DEFS[T.BED] = t("Кровать", { hp: 30, dig: 0.8, solid: false, transparent: true, airtight: false, item: "bed", device: "bed", mass: 45, cap: 0, span: 0 });
+DEFS[T.HEATER] = t("Обогреватель", { hp: 40, dig: 0.9, solid: false, transparent: true, airtight: false, item: "heater", device: "heater", mass: 25, cap: 0, span: 0, foot: [4, 6] });
+DEFS[T.FILTER] = t("Вентиляционный фильтр", { hp: 70, dig: 1.6, solid: false, transparent: true, airtight: false, item: "filter", device: "filter", mass: 120, cap: 0, span: 0, foot: [5, 5] });
+DEFS[T.GENERATOR] = t("Дизель-генератор", { hp: 120, dig: 2.0, solid: false, transparent: true, airtight: false, item: "generator", device: "generator", mass: 320, cap: 0, span: 0, foot: [6, 5] });
+DEFS[T.SOLAR] = t("Солнечная панель", { hp: 60, dig: 1.4, solid: false, transparent: true, airtight: false, item: "solar", device: "solar", mass: 22, cap: 0, span: 0, foot: [10, 6] });
+DEFS[T.WATERTANK] = t("Цистерна воды", { hp: 80, dig: 1.5, solid: false, transparent: true, airtight: false, item: "watertank", device: "watertank", mass: 340, cap: 0, span: 0, foot: [4, 7] });
+DEFS[T.FOODCRATE] = t("Ящик с провизией", { hp: 50, dig: 1.1, solid: false, transparent: true, airtight: false, item: "foodcrate", device: "foodcrate", mass: 60, cap: 0, span: 0, foot: [5, 4] });
+DEFS[T.BED] = t("Кровать", { hp: 30, dig: 0.8, solid: false, transparent: true, airtight: false, item: "bed", device: "bed", mass: 45, cap: 0, span: 0, foot: [5, 15] });
 DEFS[T.MEDBOX] = t("Аптечка", { hp: 20, dig: 0.5, solid: false, transparent: true, airtight: false, item: "medkit", device: "medbox", mass: 8, cap: 0, span: 0 });
 DEFS[T.RADIO] = t("Радиостанция", { hp: 25, dig: 0.6, solid: false, transparent: true, airtight: false, item: "radio", device: "radio", mass: 7, cap: 0, span: 0 });
-DEFS[T.CAMPFIRE] = t("Костёр", { hp: 10, dig: 0.4, solid: false, transparent: true, airtight: false, item: "campfire", device: "campfire", mass: 15, cap: 0, span: 0 });
-DEFS[T.STOVE] = t("Дровяная печь", { hp: 90, dig: 1.8, solid: false, transparent: true, airtight: false, item: "stove", device: "stove", mass: 250, cap: 0, span: 0 });
+DEFS[T.CAMPFIRE] = t("Костёр", { hp: 10, dig: 0.4, solid: false, transparent: true, airtight: false, item: "campfire", device: "campfire", mass: 15, cap: 0, span: 0, foot: [6, 3] });
+DEFS[T.STOVE] = t("Дровяная печь", { hp: 90, dig: 1.8, solid: false, transparent: true, airtight: false, item: "stove", device: "stove", mass: 250, cap: 0, span: 0, foot: [5, 7] });
 DEFS[T.PIPE] = t("Воздуховод", { hp: 10, dig: 0.25, solid: false, transparent: true, airtight: false, item: "pipe", mass: 6, cap: 0, span: 0 });
+// ---------- новые материалы и устройства (значения mass/cap/span/hp/shield — сразу на клетку 10 см) ----------
+DEFS[T.PROP_WOOD] = t("Подпорка деревянная", { hp: 40, dig: 0.6, solid: false, transparent: true, airtight: false, item: "propwood", mass: 6, cap: 2600, span: 0, unit: "cell", desc: "Стояк 10×10 см: несёт перекрытие, а пройти сквозь неё можно свободно." });
+DEFS[T.PROP_STEEL] = t("Телескопическая стойка", { hp: 90, dig: 1.6, solid: false, transparent: true, airtight: false, item: "propsteel", mass: 14, cap: 9000, span: 0, unit: "cell", desc: "Раздвижная домкратная стойка под потолок. Проходимая, держит до 9 т." });
+DEFS[T.SANDBAG] = t("Мешки с песком", { hp: 22, dig: 0.5, item: "sandbag", mass: 15, cap: 35, span: 0, unit: "cell", shield: 0.12, desc: "Насыпная защита: против пуль и осколков, но несущая способность низкая." });
+DEFS[T.SAND] = t("Песок (засыпка)", { hp: 16, dig: 0.7, item: "sand", mass: 1600, cap: 3500, span: 0, desc: "Свободная засыпка, копается лопатой. Слабая, но дешёвая." });
+DEFS[T.PROFLIST] = t("Профлист", { hp: 30, dig: 0.9, item: "proflist", mass: 3, cap: 500, span: 80, unit: "cell", shield: 0.2, desc: "Стальной гофролист: лёгкая кровля и обшивка с большим пролётом." });
+DEFS[T.INSUL] = t("Минеральная вата", { hp: 6, dig: 0.3, item: "insul", mass: 1, cap: 40, span: 30, unit: "cell", desc: "Утеплитель: держит тепло внутри убежища, не герметичен." });
+DEFS[T.MESH] = t("Сетка-рабица", { hp: 18, dig: 0.4, item: "mesh", mass: 4, cap: 300, span: 40, unit: "cell", transparent: true, airtight: false, desc: "Ограждение: не пропускает никого, но свет и вид проходят." });
+DEFS[T.BARBED] = t("Колючая проволока", { hp: 14, dig: 0.25, solid: false, transparent: true, airtight: false, item: "barbed", mass: 2, cap: 0, span: 0, unit: "cell", hurt: 3, desc: "Ранит всех, кто лезет сквозь. Ставьте на пути врагов." });
+DEFS[T.LADDER_STEEL] = t("Стальная лестница", { hp: 50, dig: 1.5, solid: false, transparent: true, airtight: false, climb: true, item: "laddersteel", mass: 3, cap: 0, span: 0, unit: "cell" });
+DEFS[T.SHEET] = t("Гидроизоляция", { hp: 10, dig: 0.3, item: "sheet", mass: 1, cap: 80, span: 20, unit: "cell", shield: 0.01, desc: "Рулонная мембрана: тонкий герметичный слой от воды и сырости." });
+DEFS[T.CAMERA] = t("Камера наблюдения", { hp: 10, dig: 0.3, solid: false, transparent: true, airtight: false, item: "camera", device: "camera", mass: 2, cap: 0, span: 0, unit: "cell" });
+DEFS[T.LAMP_EM] = t("Аварийный светильник", { hp: 12, dig: 0.3, solid: false, transparent: true, airtight: false, item: "lampem", device: "lampem", mass: 3, cap: 0, span: 0, unit: "cell" });
+DEFS[T.FLOODLIGHT] = t("Прожектор", { hp: 20, dig: 0.4, solid: false, transparent: true, airtight: false, item: "floodlight", device: "floodlight", mass: 5, cap: 0, span: 0, unit: "cell" });
+DEFS[T.AIRTANK] = t("Баллон воздуха", { hp: 60, dig: 1.2, solid: false, transparent: true, airtight: false, item: "airtank", device: "airtank", mass: 40, cap: 0, span: 0, unit: "cell", foot: [4, 8] });
+DEFS[T.WELL] = t("Скважина", { hp: 200, dig: 4.0, solid: false, transparent: true, airtight: false, item: "well", device: "well", mass: 120, cap: 0, span: 0, unit: "cell", foot: [5, 6] });
+DEFS[T.STOREFOOD] = t("Продуктовый стеллаж", { hp: 55, dig: 1.0, solid: false, transparent: true, airtight: false, item: "storefood", device: "storefood", mass: 90, cap: 0, span: 0, unit: "cell", foot: [7, 6] });
+DEFS[T.SOLAR2] = t("Солнечная батарея ×4", { hp: 100, dig: 2.2, solid: false, transparent: true, airtight: false, item: "solar2", device: "solar2", mass: 80, cap: 0, span: 0, unit: "cell", foot: [10, 6] });
+DEFS[T.WINDGEN] = t("Ветрогенератор", { hp: 130, dig: 2.4, solid: false, transparent: true, airtight: false, item: "windgen", device: "windgen", mass: 90, cap: 0, span: 0, unit: "cell", foot: [3, 16] });
+DEFS[T.HEATER2] = t("Тепловая пушка", { hp: 60, dig: 1.1, solid: false, transparent: true, airtight: false, item: "heater2", device: "heater2", mass: 30, cap: 0, span: 0, unit: "cell", foot: [5, 7] });
 
 export const tileName = (id: number): string => DEFS[id]?.name ?? "?";
 
 // ---------- предметы и магазин ----------
 export type ItemId =
-  | "pickaxe" | "axe" | "jackhammer" | "shotgun" | "ammo"
-  | "dirt" | "stone" | "planks" | "brick" | "concrete" | "steel" | "lead" | "glass"
-  | "ladder" | "wire" | "pipe"
+  | "pickaxe" | "axe" | "jackhammer" | "drill" | "shotgun" | "ammo"
+  | "dirt" | "stone" | "sand" | "sandbag" | "planks" | "brick" | "concrete" | "steel" | "lead" | "glass"
+  | "proflist" | "insul" | "sheet" | "mesh" | "barbed"
+  | "ladder" | "laddersteel" | "propwood" | "propsteel" | "wire" | "pipe"
   | "cabletool" | "pipetool"
   | "door" | "steeldoor" | "hatch"
-  | "lamp" | "heater" | "filter" | "generator" | "solar" | "fuel"
-  | "watertank" | "foodcrate" | "bed" | "medkit" | "radio"
-  | "campfire" | "stove" | "wood";
+  | "lamp" | "lampem" | "floodlight" | "camera" | "heater" | "heater2" | "filter" | "generator" | "solar" | "solar2" | "windgen" | "fuel"
+  | "watertank" | "airtank" | "well" | "foodcrate" | "storefood" | "bed" | "medkit" | "radio"
+  | "campfire" | "stove" | "wood"
+  | "gasmask" | "dosimeter" | "helmet" | "iodine" | "bottle" | "ration";
 
 export interface ItemDef {
   id: ItemId;
   name: string;
-  price: number; // 0 — не продаётся
+  price: number; // 0 — не продаётся; для материалов — за м³ (per=1000), для штучных — за штуку
   place?: number; // тайл, который ставит
   cat: "tool" | "mat" | "door" | "power" | "life" | "weapon" | "misc";
   desc: string;
   unit?: string;
   vol?: number; // реальный объём единицы, м³
   mount?: boolean; // крепится к стене/потолку, не занимает клетку
+  per?: number; // сколько клеток приходит за 1 единицу цены (по умолчанию 1)
 }
 
 export const ITEMS: Record<ItemId, ItemDef> = {
@@ -143,27 +192,38 @@ export const ITEMS: Record<ItemId, ItemDef> = {
   pickaxe: { id: "pickaxe", name: "Кирка", price: 3500, cat: "tool", desc: "Копает камень и кладку. Лопата камень не берёт." },
   axe: { id: "axe", name: "Топор", price: 2500, cat: "tool", desc: "Быстро валит деревья, ломает доски." },
   jackhammer: { id: "jackhammer", name: "Отбойный молоток", price: 95000, cat: "tool", desc: "Рушит любой материал в 6–8 раз быстрее. Тяжёлый, но быстрый." },
+  drill: { id: "drill", name: "Электродрель с коронкой", price: 32000, cat: "tool", desc: "Втрое быстрее кирки в камне и бетоне, но не берёт сталь и свинец." },
   shotgun: { id: "shotgun", name: "Дробовик «Сайга»", price: 65000, cat: "weapon", desc: "Защита от мародёров и мертвецов. 1 выстрел = 1 патрон." },
   ammo: { id: "ammo", name: "Патроны 12×70 (20 шт)", price: 3000, cat: "weapon", desc: "Боеприпасы к дробовику." },
-  // материалы (за 1 блок = 1 м³)
-  dirt: { id: "dirt", name: "Земля (засыпка)", price: 0, place: T.DIRT, cat: "mat", desc: "Выкапывается лопатой бесплатно. Слабая, но дешёвая засыпка." },
-  stone: { id: "stone", name: "Камень", price: 0, place: T.STONEBLOCK, cat: "mat", desc: "Выпиливается из породы киркой. Хорошая кладка — бесплатно, если копать вручную." },
-  planks: { id: "planks", name: "Дощатая стена", price: 900, place: T.PLANKS, cat: "mat", desc: "Деревянная стена. Держит дождь, но не мародёра." },
-  brick: { id: "brick", name: "Кирпич", price: 1200, place: T.BRICK, cat: "mat", desc: "Прочная кладка, как в старых бомбоубежищах." },
-  concrete: { id: "concrete", name: "Бетон", price: 2800, place: T.CONCRETE, cat: "mat", desc: "Железобетон. Основной материал настоящих убежищ." },
-  steel: { id: "steel", name: "Стальной лист", price: 7500, place: T.STEEL, cat: "mat", desc: "Броневая сталь. Не пробить тараном." },
-  lead: { id: "lead", name: "Свинцовая плита", price: 14000, place: T.LEAD, cat: "mat", desc: "Лучшая радиационная защита. Обшивка изнутри убежища." },
-  glass: { id: "glass", name: "Бронестекло", price: 1500, place: T.GLASS, cat: "mat", desc: "Герметичное окно: пропускает свет, не пропускает воздух." },
-  ladder: { id: "ladder", name: "Лестница (1 м)", price: 150, place: T.LADDER, cat: "mat", vol: 0.02, desc: "Чтобы выбраться из котлована и спускаться в бункер." },
+  // материалы (сыпучие — за м³ = 1000 клеток, штучные — за клетку 10 см)
+  dirt: { id: "dirt", name: "Земля (засыпка)", price: 0, place: T.DIRT, cat: "mat", per: 1000, desc: "Выкапывается лопатой бесплатно. Слабая, но дешёвая засыпка." },
+  sand: { id: "sand", name: "Песок", price: 900, place: T.SAND, cat: "mat", per: 1000, desc: "Свободная засыпка и балласт. Копается лопатой, несёт слабо." },
+  sandbag: { id: "sandbag", name: "Мешки с песком", price: 90, place: T.SANDBAG, cat: "mat", desc: "Клетка-мешок 10 см: стена против пуль и осколков. Насыпная — несёт мало." },
+  stone: { id: "stone", name: "Камень", price: 0, place: T.STONEBLOCK, cat: "mat", per: 1000, desc: "Выпиливается из породы киркой. Хорошая кладка — бесплатно, если копать вручную." },
+  planks: { id: "planks", name: "Дощатая стена", price: 900, place: T.PLANKS, cat: "mat", per: 1000, desc: "Деревянная стена. Держит дождь, но не мародёра." },
+  brick: { id: "brick", name: "Кирпич", price: 1200, place: T.BRICK, cat: "mat", per: 1000, desc: "Прочная кладка, как в старых бомбоубежищах." },
+  concrete: { id: "concrete", name: "Бетон", price: 2800, place: T.CONCRETE, cat: "mat", per: 1000, desc: "Железобетон. Основной материал настоящих убежищ." },
+  steel: { id: "steel", name: "Стальной лист", price: 7500, place: T.STEEL, cat: "mat", per: 1000, desc: "Броневая сталь. Не пробить тараном." },
+  lead: { id: "lead", name: "Свинцовая плита", price: 14000, place: T.LEAD, cat: "mat", per: 1000, desc: "Лучшая радиационная защита. Обшивка изнутри убежища." },
+  glass: { id: "glass", name: "Бронестекло", price: 1500, place: T.GLASS, cat: "mat", per: 1000, desc: "Герметичное окно: пропускает свет, не пропускает воздух." },
+  proflist: { id: "proflist", name: "Профлист", price: 240, place: T.PROFLIST, cat: "mat", desc: "Гофролист 10 см: лёгкая кровля с пролётом до 8 м. Нужен крепёж по краям." },
+  insul: { id: "insul", name: "Минвата", price: 95, place: T.INSUL, cat: "mat", desc: "Утеплитель 10 см. Держит тепло, не герметичен — ставьте изнутри." },
+  sheet: { id: "sheet", name: "Гидроизоляция", price: 65, place: T.SHEET, cat: "mat", desc: "Мембранный слой 10 см: герметичность дёшево, прочность минимальная." },
+  mesh: { id: "mesh", name: "Сетка-рабица", price: 48, place: T.MESH, cat: "mat", desc: "Ограждение: не пускает никого, свет и вид проходят. Не герметично." },
+  barbed: { id: "barbed", name: "Колючая проволока", price: 36, place: T.BARBED, cat: "mat", desc: "Ранит всех, кто лезет сквозь клетку. Проходима, но опасна." },
+  ladder: { id: "ladder", name: "Лестница (1 м)", price: 150, place: T.LADDER, cat: "mat", per: 10, vol: 0.02, desc: "Чтобы выбраться из котлована и спускаться в бункер." },
+  laddersteel: { id: "laddersteel", name: "Стальная лестница (1 м)", price: 550, place: T.LADDER_STEEL, cat: "mat", per: 10, desc: "Крепкая стремянка: не ломается под ударами и огнём." },
+  propwood: { id: "propwood", name: "Подпорка деревянная", price: 1400, place: T.PROP_WOOD, cat: "mat", desc: "Стояк под перекрытие. Держит ~2,6 т, а пройти сквозь можно свободно." },
+  propsteel: { id: "propsteel", name: "Телескопическая стойка", price: 8900, place: T.PROP_STEEL, cat: "mat", desc: "Домкратная стойка под потолок: до 9 т. Проходимая опора." },
   wire: { id: "wire", name: "Кабель (1 м)", price: 0, place: T.WIRE, cat: "power", vol: 0.0003, mount: true, desc: "Прокладывается выбранным кабелеукладчиком с оплатой за метры. Демонтаж возвращает деньги." },
   pipe: { id: "pipe", name: "Воздуховод (1 м)", price: 0, place: T.PIPE, cat: "power", vol: 0.006, mount: true, desc: "Прокладывается выбранным трубоукладчиком с оплатой за метры. Проходит сквозь стены." },
   // инструменты прокладки сетей
   cabletool: { id: "cabletool", name: "Кабелеукладчик", price: 18000, cat: "tool", desc: "Выберите инструмент в хотбаре и укажите две точки — кабель ляжет по стенам и потолку. Оплата 120 ₽/м после подтверждения; если средств не хватит, линия оборвётся." },
   pipetool: { id: "pipetool", name: "Трубоукладчик", price: 26000, cat: "tool", desc: "Выберите инструмент в хотбаре и укажите две точки маршрута от фильтра до открытого неба. Оплата 900 ₽/м; сверление стен стоит дороже." },
   // вход
-  door: { id: "door", name: "Дверь деревянная", price: 8000, place: T.DOOR, cat: "door", desc: "2 м высотой. Открывается/закрывается клавишей E. Не герметична." },
-  steeldoor: { id: "steeldoor", name: "Дверь стальная", price: 45000, place: T.STEELDOOR, cat: "door", desc: "2 м, держит удары толпы. В закрытом виде — почти герметична." },
-  hatch: { id: "hatch", name: "Герметичный люк", price: 180000, place: T.HATCH, cat: "door", desc: "Бункерный люк с уплотнителем. Полная герметизация входа." },
+  door: { id: "door", name: "Дверь деревянная", price: 8000, place: T.DOOR, cat: "door", desc: "90×200 см, ставится в проём (якорь — левый нижний угол). Открывается на E. Не герметична. Опорой для кладки НЕ служит." },
+  steeldoor: { id: "steeldoor", name: "Дверь стальная", price: 45000, place: T.STEELDOOR, cat: "door", desc: "90×200 см, держит удары толпы. В закрытом виде — почти герметична. Опорой не служит." },
+  hatch: { id: "hatch", name: "Герметичный люк", price: 180000, place: T.HATCH, cat: "door", desc: "Люк 90×90 см в пол или стену (якорь — левый верхний угол). Сам по себе не требует опоры снизу и опорой не служит." },
   // электрика
   lamp: { id: "lamp", name: "Лампа", price: 2500, place: T.LAMP, cat: "power", vol: 0.01, mount: true, desc: "Светит радиус 6 м. Вешается на потолок/стену или на кабель. Нужен кабель от источника." },
   heater: { id: "heater", name: "Электрообогреватель", price: 35000, place: T.HEATER, cat: "power", vol: 0.03, desc: "Греет комнату до +22°C. Питание обязательно." },
@@ -180,6 +240,24 @@ export const ITEMS: Record<ItemId, ItemDef> = {
   campfire: { id: "campfire", name: "Костёр", price: 800, place: T.CAMPFIRE, cat: "life", vol: 0.01, desc: "Греет радиус 5 м. Жжёт дрова (1 шт/день). Дрова — рубите деревья." },
   stove: { id: "stove", name: "Дровяная печь", price: 22000, place: T.STOVE, cat: "life", vol: 0.3, desc: "Греет комнату как обогреватель, топится дровами (2 шт/день)." },
   wood: { id: "wood", name: "Дрова", price: 0, cat: "misc", desc: "Топливо для костра и печи. Рубится топором." },
+  // ---------- новая электрика ----------
+  lampem: { id: "lampem", name: "Аварийный светильник", price: 5500, place: T.LAMP_EM, cat: "power", mount: true, desc: "Слабый свет БЕЗ питания: батарея внутри. Для обвалов и блэкаутов." },
+  floodlight: { id: "floodlight", name: "Прожектор", price: 14000, place: T.FLOODLIGHT, cat: "power", mount: true, desc: "Мощный свет при наличии питания. Заметен издалека — свет привлекает патрули." },
+  camera: { id: "camera", name: "Камера наблюдения", price: 34000, place: T.CAMERA, cat: "power", mount: true, desc: "Пишет всё вокруг: сообщит о появлении врагов поблизости. Питание не нужно." },
+  heater2: { id: "heater2", name: "Тепловая пушка", price: 52000, place: T.HEATER2, cat: "power", vol: 0.06, desc: "Греет сильнее и дальше обогревателя. Питание обязательно." },
+  solar2: { id: "solar2", name: "Солнечная батарея ×4", price: 620000, place: T.SOLAR2, cat: "power", vol: 0.08, desc: "Дублирующая панель 1×0.6 м. Днём даёт питание; в пепел — втрое слабее." },
+  windgen: { id: "windgen", name: "Ветрогенератор", price: 340000, place: T.WINDGEN, cat: "power", vol: 0.12, desc: "Мачта 1.6 м: даёт питание круглые сутки, если стоит на открытом небе." },
+  // ---------- вода и быт ----------
+  airtank: { id: "airtank", name: "Баллон воздуха", price: 38000, place: T.AIRTANK, cat: "life", vol: 0.06, desc: "Рядом с ним дышится под водой впятеро дольше. Ставьте у входа под воду." },
+  well: { id: "well", name: "Скважина", price: 190000, place: T.WELL, cat: "life", vol: 0.3, desc: "Собственный источник воды: E рядом — набрать цистерну. Не зависит от осадков." },
+  storefood: { id: "storefood", name: "Продуктовый стеллаж", price: 38000, place: T.STOREFOOD, cat: "life", vol: 0.45, desc: "Большой запас: 60 суток еды в одном месте." },
+  // ---------- снаряжение (не ставится) ----------
+  gasmask: { id: "gasmask", name: "Противогаз", price: 14000, cat: "tool", desc: "В инвентаре: газ почти не страшен, шанс заразиться ниже. Фильтры кончаются — держите запас." },
+  dosimeter: { id: "dosimeter", name: "Дозиметр", price: 11000, cat: "tool", desc: "В инвентаре: показывает накопленную дозу на панели." },
+  helmet: { id: "helmet", name: "Каска строителя", price: 4500, cat: "tool", desc: "В инвентаре: вдвое меньше урона от обвалов, взрывов и ударов." },
+  iodine: { id: "iodine", name: "Йодистые таблетки", price: 4500, cat: "life", desc: "В инвентаре: щитовидка защищена — доза копится на 40% медленнее." },
+  bottle: { id: "bottle", name: "Бутыль воды (5 л)", price: 800, cat: "life", desc: "Автопитье из инвентаря, когда жажда под 40%. Одноразовая." },
+  ration: { id: "ration", name: "Сухпаёк (5 сут.)", price: 3200, cat: "life", desc: "Автоперекус из инвентаря, когда голод под 40%. Одноразовый." },
 };
 
 export const CAT_LABEL: Record<string, string> = {
@@ -527,25 +605,31 @@ export const fmtWeight = (kg: number): string =>
 export const fmtVol = (m3: number): string =>
   m3 >= 1 ? `${m3} м³` : m3 >= 0.01 ? `${Math.round(m3 * 1000)} л` : `${Math.round(m3 * 1000000)} см³`;
 
-// строка с массой/пролётом/объёмом для подсказок
+// строка с массой/пролётом/объёмом для подсказок (значения — на клетку 10 см)
 export function specLine(id: ItemId): string {
   const it = ITEMS[id];
   if (!it) return "";
   const parts: string[] = [];
   if (it.place) {
     const d = DEFS[it.place];
-    if (d?.mass && d.mass < 1e8) parts.push(`вес ${fmtWeight(d.mass)}/блок`);
-    if (d?.cap && d.cap < 1e8) parts.push(`несёт до ${fmtWeight(d.cap)}`);
-    if (d?.span) parts.push(`пролёт до ${d.span} м`);
+    if (d?.foot && (d.foot[0] > 1 || d.foot[1] > 1)) parts.push(`${d.foot[0] * 10}×${d.foot[1] * 10} см`);
+    const mass = d?.unit === "cell" ? (d.mass ?? 0) : (d.mass ?? 0) / 1000;
+    const cap = d?.unit === "cell" ? (d.cap ?? 0) : (d.cap ?? 0) / 100;
+    const span = d?.unit === "cell" ? (d.span ?? 0) : (d.span ?? 0);
+    if (d?.mass && mass < 1e5) parts.push(`вес ${fmtWeight(mass)}/кл`);
+    if (d?.cap && cap < 1e5 && cap > 0) parts.push(`несёт до ${fmtWeight(cap)}`);
+    if (d?.span && span > 0) parts.push(`пролёт до ${span / 10} м`);
   }
   if (it.vol) parts.push(`объём ${fmtVol(it.vol)}`);
   return parts.join(" · ");
 }
 
 // конструкционные материалы (участвуют в расчёте нагрузки)
+// двери/люк — рамные элементы: сами не падают, но опорой не служат
 export const STRUCT_IDS = new Set<number>([
   T.PLANKS, T.BRICK, T.CONCRETE, T.STEEL, T.LEAD, T.GLASS, T.STONEBLOCK,
-  T.DIRT, T.GRASS, T.DOOR, T.STEELDOOR, T.HATCH,
+  T.DIRT, T.GRASS, T.SAND, T.SANDBAG, T.PROFLIST, T.INSUL, T.SHEET, T.MESH,
+  T.PROP_WOOD, T.PROP_STEEL,
 ]);
 
 // ---------- цены прокладки сетей (за метр, списываются после подтверждения) ----------
@@ -553,4 +637,10 @@ export const WIRE_M_PRICE = 120;
 export const PIPE_M_PRICE = 900;
 
 // хрупкие опоры: под перегрузкой проламываются, а не отказывают
-export const FRANGIBLE = new Set<number>([T.TREE, T.LEAF, T.PLANKS, T.GLASS, T.DOOR]);
+export const FRANGIBLE = new Set<number>([T.TREE, T.LEAF, T.PLANKS, T.GLASS, T.SANDBAG, T.PROFLIST, T.INSUL, T.SHEET]);
+
+// проходимые несущие опоры (подпорки): сквозь них можно ходить
+export const PROP_IDS = new Set<number>([T.PROP_WOOD, T.PROP_STEEL]);
+
+// рамные элементы: не опора и не падают (двери, люк)
+export const FRAME_IDS = new Set<number>([T.DOOR, T.STEELDOOR, T.HATCH]);
